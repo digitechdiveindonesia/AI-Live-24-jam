@@ -1336,7 +1336,7 @@ app.post('/api/runtime/evaluate-schedule', async (req: Request, res: Response) =
 
 import { zeroCostSellingLoopService } from './services/ZeroCostSellingLoopService';
 import { ttsCacheManager } from './services/TTSProvider';
-import { geminiCostProtection } from './services/GeminiService';
+import { geminiCostProtection, geminiService } from './services/GeminiService';
 import { smartQaPickerService } from './services/SmartQaPickerService';
 
 // 6. Zero-Cost Selling Loop Endpoints
@@ -1421,7 +1421,8 @@ app.post('/api/qa-picker/simulate-quota-limit', (req: Request, res: Response) =>
 // Comprehensive System Health & Actionable Diagnostics (Never leaks secrets)
 app.get('/api/system/health', async (req: Request, res: Response) => {
   const supabaseConn = await supabaseManager.checkConnectivity();
-  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
+  const geminiDiag = geminiService.getDiagnostics();
+  const geminiConfigured = geminiDiag.configured;
   const costStats = geminiCostProtection.getStats();
   const runtimeStatus = cloudRuntimeController.getRuntimeStatus();
   const tiktokConn = platformConnectionService.getStatus('TIKTOK');
@@ -1439,9 +1440,12 @@ app.get('/api/system/health', async (req: Request, res: Response) => {
     gemini: {
       name: 'Gemini AI Engine',
       status: !geminiConfigured ? 'STANDBY' : costStats.freeTierLimitReached ? 'DEGRADED' : 'HEALTHY',
+      model: geminiDiag.model,
+      lastCallSource: geminiDiag.lastCallSource,
+      lastError: geminiDiag.lastError,
       details: costStats.freeTierLimitReached
         ? 'Free-tier limit reached (15 RPM / 1500 RPD). Deterministic cached RAG active.'
-        : geminiConfigured ? 'Connected (Gemini Free Tier, Zero-Cost mode active)' : 'Fallback mode active (No API key set)',
+        : geminiConfigured ? `Connected (${geminiDiag.model} Free Tier, Zero-Cost mode active)` : 'Fallback mode active (No API key set)',
       actionableRecovery: costStats.freeTierLimitReached
         ? 'Requests automatically route to local verified product answers. Zero action required.'
         : !geminiConfigured ? 'Provide GEMINI_API_KEY in environment to enable LLM reasoning.' : 'Operating normally.',

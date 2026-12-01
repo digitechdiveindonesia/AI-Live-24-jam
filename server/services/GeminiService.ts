@@ -129,52 +129,48 @@ export const geminiCostProtection = GeminiCostProtection.getInstance();
 
 export class GeminiService {
   private client: GoogleGenAI | null = null;
-  private modelName = 'gemini-3.8-flash';
+  private initializedKey: string = '';
+  private modelName = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+  private fallbackModelName = 'gemini-2.0-flash';
+  public lastCallSource: 'GEMINI_LIVE' | 'CACHE' | 'FALLBACK' = 'FALLBACK';
+  public lastError: string | null = null;
 
   constructor() {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (apiKey) {
-      try {
-        this.client = new GoogleGenAI({ apiKey });
-      } catch (err) {
-        console.warn('[GeminiService] Failed to initialize client, fallback mode enabled:', err);
-      }
+    this.ensureClient();
+  }
+
+  private ensureClient(): GoogleGenAI | null {
+    const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
+    if (!apiKey) return null;
+    if (this.client && this.initializedKey === apiKey) {
+      return this.client;
+    }
+    try {
+      this.client = new GoogleGenAI({ apiKey });
+      this.initializedKey = apiKey;
+      return this.client;
+    } catch (err) {
+      console.warn('[GeminiService] Failed to initialize client, fallback mode enabled:', err);
+      return null;
     }
   }
 
+  public getModelName(): string {
+    return this.modelName;
+  }
+
+  public getDiagnostics() {
+    return {
+      configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      model: this.modelName,
+      fallbackModel: this.fallbackModelName,
+      lastCallSource: this.lastCallSource,
+      lastError: this.lastError
+    };
+  }
+
   public async classifyIntent(userMessage: string): Promise<GeminiIntentClassification> {
-    if (process.env.NODE_ENV !== 'test' && this.client) {
-      try {
-        const timeoutMs = 2500;
-        const timeoutPromise = new Promise<never>((_, reject) => {
-          const timer = setTimeout(() => reject(new Error('Gemini API timeout')), timeoutMs);
-          timer.unref?.();
-        });
-
-        const callPromise = this.client.models.generateContent({
-          model: this.modelName,
-          contents: `Classify the intent of this live stream customer chat message: "${userMessage}".
-Allowed intents: PRODUCT_QUESTION, PRICE_QUESTION, PROMOTION_QUESTION, STOCK_QUESTION, VARIANT_QUESTION, USAGE_QUESTION, SHIPPING_QUESTION, RETURN_QUESTION, GENERAL_QUESTION, COMPLAINT, ESCALATION, UNKNOWN.
-Return strict JSON with fields: {"intent": string, "confidence": number, "reason": string}.`,
-        });
-
-        const response: any = await Promise.race([callPromise, timeoutPromise]);
-        const text = response.text || '';
-        const jsonMatch = text.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]);
-          return {
-            intent: parsed.intent || 'UNKNOWN',
-            confidence: Number(parsed.confidence) || 0.85,
-            reason: parsed.reason || 'Classified by Gemini'
-          };
-        }
-      } catch (err) {
-        console.warn('[GeminiService] classifyIntent error, fallback used:', (err as any)?.message || err);
-      }
-    }
-
-    // High precision deterministic NLP fallback
+    // High precision deterministic NLP classification (0ms latency, preserves 100% of Gemini Free-Tier quota for dynamic replies)
     const lower = userMessage.toLowerCase();
     if (lower.includes('harga') || lower.includes('berapa') || lower.includes('rp') || lower.includes('diskon') || lower.includes('promo') || lower.includes('potongan')) {
       return { intent: lower.includes('promo') ? 'PROMOTION_QUESTION' : 'PRICE_QUESTION', confidence: 0.95, reason: 'Keyword matched price/promo patterns' };
@@ -226,28 +222,29 @@ Return strict JSON with fields: {"intent": string, "confidence": number, "reason
     else if (lower.includes('kirim') || lower.includes('cod') || lower.includes('ongkir')) cacheIntent = 'SHIPPING_QUESTION';
     else if (lower.includes('cara pakai') || lower.includes('sensitif') || lower.includes('kandungan')) cacheIntent = 'USAGE_QUESTION';
 
+    // Scope GENERAL_QUESTION cache by normalized query words so unique open-ended questions get dynamic Gemini replies
+    const normalizedGeneral = lower.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const cacheBucket = cacheIntent === 'GENERAL_QUESTION'
+      ? `GENERAL_QUESTION:${normalizedGeneral}`
+      : cacheIntent;
+
     // 2. Check if a verified answer is already cached for this product and price
-    const cachedResponse = geminiCostProtection.getCachedResponse(verifiedFacts.sku, cacheIntent, verifiedFacts.price);
+    const cachedResponse = geminiCostProtection.getCachedResponse(verifiedFacts.sku, cacheBucket, verifiedFacts.price);
     if (cachedResponse) {
+      this.lastCallSource = 'CACHE';
       return cachedResponse;
     }
 
     // 3. Free-tier rate limit guardrail: protect against budget exhaustion
     if (geminiCostProtection.isFreeTierLimitReached()) {
       console.warn('[GeminiService] Free-tier limit reached (15 RPM / 1500 RPD). Continuing with cached RAG product answers.');
+      this.lastCallSource = 'FALLBACK';
       return this.getDeterministicFallback(customerQuery, verifiedFacts);
     }
 
-    if (process.env.NODE_ENV !== 'test' && this.client) {
-      try {
-        geminiCostProtection.recordCall();
-        const timeoutMs = 2500;
-        const timeoutPromise = new Promise<never>((_, reject) => {
-          const timer = setTimeout(() => reject(new Error('Gemini API timeout')), timeoutMs);
-          timer.unref?.();
-        });
-
-        const prompt = `You are Sari, an energetic Indonesian AI live commerce host.
+    const client = this.ensureClient();
+    if (process.env.NODE_ENV !== 'test' && client) {
+      const prompt = `You are Sari, an energetic Indonesian AI live commerce host.
 Authoritative facts (MUST NOT BE CONTRADICTED):
 - Product: ${verifiedFacts.name} (${verifiedFacts.sku})
 - Sale Price: ${verifiedFacts.price}
@@ -280,34 +277,65 @@ Strict Output Requirements:
   "shouldContinueSelling": boolean
 }`;
 
-        const callPromise = this.client.models.generateContent({
-          model: this.modelName,
-          contents: prompt
-        });
+      const modelsToTry = [this.modelName, this.fallbackModelName];
+      for (const modelId of modelsToTry) {
+        try {
+          geminiCostProtection.recordCall();
+          const timeoutMs = 8000;
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            const timer = setTimeout(() => reject(new Error('Gemini API timeout')), timeoutMs);
+            timer.unref?.();
+          });
 
-        const res: any = await Promise.race([callPromise, timeoutPromise]);
-        const text = res.text || '';
-        const jsonMatch = text.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]);
-          const structured: GeminiStructuredResponse = {
-            response: (parsed.response || '').replace(/[\*\_#`]/g, '').trim(),
-            intent: parsed.intent || cacheIntent,
-            productId: parsed.productId || verifiedFacts.sku,
-            tone: parsed.tone || 'friendly',
-            requiresHumanReview: Boolean(parsed.requiresHumanReview),
-            shouldContinueSelling: parsed.shouldContinueSelling !== false
-          };
-          geminiCostProtection.setCachedResponse(verifiedFacts.sku, cacheIntent, verifiedFacts.price, structured);
-          return structured;
+          const callPromise = client.models.generateContent({
+            model: modelId,
+            contents: prompt
+          });
+
+          const res: any = await Promise.race([callPromise, timeoutPromise]);
+          const text = res.text || '';
+          const jsonMatch = text.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            const parsed = JSON.parse(jsonMatch[0]);
+            const structured: GeminiStructuredResponse = {
+              response: (parsed.response || '').replace(/[\*\_#`]/g, '').trim(),
+              intent: parsed.intent || cacheIntent,
+              productId: parsed.productId || verifiedFacts.sku,
+              tone: parsed.tone || 'friendly',
+              requiresHumanReview: Boolean(parsed.requiresHumanReview),
+              shouldContinueSelling: parsed.shouldContinueSelling !== false
+            };
+            if (structured.response) {
+              this.lastCallSource = 'GEMINI_LIVE';
+              this.lastError = null;
+              geminiCostProtection.setCachedResponse(verifiedFacts.sku, cacheBucket, verifiedFacts.price, structured);
+              return structured;
+            }
+          } else if (text.trim()) {
+            const structured: GeminiStructuredResponse = {
+              response: text.replace(/[\*\_#`]/g, '').trim().slice(0, 280),
+              intent: cacheIntent,
+              productId: verifiedFacts.sku,
+              tone: 'friendly',
+              requiresHumanReview: false,
+              shouldContinueSelling: true
+            };
+            this.lastCallSource = 'GEMINI_LIVE';
+            this.lastError = null;
+            geminiCostProtection.setCachedResponse(verifiedFacts.sku, cacheBucket, verifiedFacts.price, structured);
+            return structured;
+          }
+        } catch (err) {
+          const msg = (err as any)?.message || String(err);
+          this.lastError = msg.slice(0, 160);
+          console.warn(`[GeminiService] model ${modelId} error, trying fallback:`, msg);
         }
-      } catch (err) {
-        console.warn('[GeminiService] generateStructuredResponse error, fallback used:', (err as any)?.message || err);
       }
     }
 
+    this.lastCallSource = 'FALLBACK';
     const fallbackResult = this.getDeterministicFallback(customerQuery, verifiedFacts);
-    geminiCostProtection.setCachedResponse(verifiedFacts.sku, cacheIntent, verifiedFacts.price, fallbackResult);
+    geminiCostProtection.setCachedResponse(verifiedFacts.sku, cacheBucket, verifiedFacts.price, fallbackResult);
     return fallbackResult;
   }
 
