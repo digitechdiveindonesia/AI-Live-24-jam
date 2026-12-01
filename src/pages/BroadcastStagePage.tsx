@@ -45,7 +45,9 @@ interface StageQuestion {
 }
 
 const PRODUCT_VIDEOS_STORAGE_KEY = 'sarai_product_videos_v1';
-const WORKER_URL_STORAGE_KEY = 'sarai_video_worker_url_v1';
+const WORKER_URL_STORAGE_KEY = 'sarai_cloud_video_api_v1';
+const CLOUD_ENGINE_STORAGE_KEY = 'sarai_cloud_video_engine_v1';
+const HF_TOKEN_STORAGE_KEY = 'sarai_hf_token_local';
 const GEMINI_KEY_STORAGE = 'sarai_gemini_api_key_local';
 const DEFAULT_LOOP_VIDEO = '/sari-idle.mp4';
 
@@ -91,14 +93,14 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const [videoNeedsTap, setVideoNeedsTap] = useState(false);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [subtitle, setSubtitle] = useState<string>(
-    'Pilih produk di bawah → MP4 otomatis berganti sesuai produk. Saat ada pertanyaan masuk, MP4 langsung pause di Last Scene, AI capture frame terakhir & jawab (pakai GPU lip-sync jika terhubung, atau suara Gemini Live di Last Scene), lalu lanjut tepat dari detik terakhir!'
+    'Pilih produk di bawah → MP4 otomatis berganti sesuai produk. Saat ada pertanyaan masuk, MP4 langsung pause di Last Scene, capture frame terakhir & render balasan 100% Full Cloud (HuggingFace ZeroGPU Free / Audio Gemini Live), lalu lanjut tepat dari detik terakhir!'
   );
   const [activeQuestion, setActiveQuestion] = useState<StageQuestion | null>(null);
   const [viewerInput, setViewerInput] = useState('');
   const [viewerName, setViewerName] = useState('Kak Rina');
   const [history, setHistory] = useState<StageQuestion[]>([]);
 
-  // Per-Product MP4 Map: { 'SKU-001': 'https://... or blob:...', 'SKU-002': '...' }
+  // Per-Product MP4 Map: { 'SKU-001': 'https://res.cloudinary.com/...', ... }
   const [productVideoMap, setProductVideoMap] = useState<Record<string, string>>(() => {
     try {
       const saved = localStorage.getItem(PRODUCT_VIDEOS_STORAGE_KEY);
@@ -109,7 +111,25 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     return {};
   });
 
-  // External GPU Video Worker URL (e.g., Cloudflare Tunnel -> Cue Studio RTX 4000 / SadTalker / MuseTalk / HuggingFace Space)
+  // 100% Full-Cloud Last-Scene Video Engine
+  const [cloudVideoEngine, setCloudVideoEngine] = useState<string>(() => {
+    try {
+      return localStorage.getItem(CLOUD_ENGINE_STORAGE_KEY) || 'huggingface_longcat';
+    } catch {
+      return 'huggingface_longcat';
+    }
+  });
+
+  // Optional browser-stored free HuggingFace Token (or set HF_TOKEN permanently on Vercel)
+  const [localHfToken, setLocalHfToken] = useState<string>(() => {
+    try {
+      return localStorage.getItem(HF_TOKEN_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  // Optional Custom Full-Cloud HTTPS Video API URL
   const [videoWorkerUrl, setVideoWorkerUrl] = useState<string>(() => {
     try {
       return localStorage.getItem(WORKER_URL_STORAGE_KEY) || '';
@@ -117,6 +137,8 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
       return '';
     }
   });
+
+  const [cloudStatus, setCloudStatus] = useState<{ hfTokenConfigured?: boolean; customWebhookConfigured?: boolean } | null>(null);
 
   // Optional browser-local Gemini API Key
   const [localGeminiKey, setLocalGeminiKey] = useState<string>(() => {
@@ -267,6 +289,12 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
 
   useEffect(() => {
     fetchQaStatus();
+    fetch('/api/avatar/cloud-status')
+      .then(res => res.json())
+      .then(data => {
+        if (data.success) setCloudStatus(data);
+      })
+      .catch(() => {});
     const timer = setInterval(fetchQaStatus, 4000);
     return () => {
       clearInterval(timer);
@@ -301,7 +329,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     const blobUrl = URL.createObjectURL(file);
     persistProductVideoUrl(sku, blobUrl);
     await saveLocalVideoBlob(`sku:${sku}`, file);
-    setQaBanner(`MP4 untuk ${sku} (${file.name}) tersimpan permanen di perangkat (IndexedDB, Rp0). Ganti produk → video otomatis ikut ganti!`);
+    setQaBanner(`MP4 untuk ${sku} (${file.name}) siap diputar. Untuk sinkron lintas HP & Cloud, tempel link Cloudinary / Supabase Storage.`);
   };
 
   const handleResetAllVideos = async () => {
@@ -313,6 +341,25 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
       // ignore
     }
     setQaBanner('Semua slot video produk direset ke default.');
+  };
+
+  const handleSaveCloudEngine = (val: string) => {
+    setCloudVideoEngine(val);
+    try {
+      localStorage.setItem(CLOUD_ENGINE_STORAGE_KEY, val);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveHfToken = (val: string) => {
+    setLocalHfToken(val);
+    try {
+      if (val.trim()) localStorage.setItem(HF_TOKEN_STORAGE_KEY, val.trim());
+      else localStorage.removeItem(HF_TOKEN_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
   };
 
   const handleSaveWorkerUrl = (val: string) => {
@@ -382,36 +429,68 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     setActiveQuestion(entry);
     setHistory(prev => [entry, ...prev].slice(0, 8));
 
-    // 2. Coba generate video lip-sync otomatis dari Last Scene via GPU Worker (jika terpasang)
+    // 2. Render video lip-sync otomatis dari Last Scene di 100% Full-Cloud GPU (HuggingFace ZeroGPU Free / Cloud HTTPS API)
     let usedGeneratedVideo = false;
     try {
       setIsGeneratingVideo(true);
+      const genHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (localHfToken.trim()) {
+        genHeaders['x-hf-token'] = localHfToken.trim();
+      }
       const genRes = await fetch('/api/avatar/generate-reply', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: genHeaders,
         body: JSON.stringify({
           sku: currentProduct.sku,
           lastFrameDataUrl: lastFrame,
           replyText: reply,
+          engine: cloudVideoEngine,
           workerUrl: videoWorkerUrl.trim() || undefined
         })
       });
       const genData = await genRes.json();
+
+      let finalVideoUrl: string | null = genData.generatedVideoUrl || null;
+      let statusMsg: string | null = genData.message || null;
+
+      // Poll HuggingFace ZeroGPU Cloud SSE job across short Vercel-safe slices
+      if (genData.success && genData.mode === 'CLOUD_GPU_PENDING' && genData.job) {
+        setCurrentStep('RENDERING CLOUD ZEROGPU...');
+        setQaBanner(genData.message || 'Rendering video Last Scene di HuggingFace ZeroGPU Cloud...');
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const pollRes = await fetch('/api/avatar/generate-reply/poll', {
+            method: 'POST',
+            headers: genHeaders,
+            body: JSON.stringify(genData.job)
+          });
+          const pollData = await pollRes.json();
+          if (pollData.status === 'COMPLETE' && pollData.generatedVideoUrl) {
+            finalVideoUrl = pollData.generatedVideoUrl;
+            statusMsg = pollData.message;
+            break;
+          }
+          if (pollData.status === 'FALLBACK') {
+            statusMsg = pollData.message;
+            break;
+          }
+        }
+      }
+
       setIsGeneratingVideo(false);
 
-      if (genData.success && genData.generatedVideoUrl) {
+      if (finalVideoUrl) {
         usedGeneratedVideo = true;
-        setCurrentStep('PLAYING GENERATED LIP-SYNC MP4');
-        setQaBanner(`Video balasan lip-sync dari Last Scene (${savedLoopTimeRef.current.toFixed(1)}s) selesai dirender GPU Worker!`);
-        await playGeneratedReplyVideo(genData.generatedVideoUrl);
-      } else if (genData.message) {
-        setQaBanner(genData.message);
+        setCurrentStep('PLAYING CLOUD LIP-SYNC MP4');
+        setQaBanner(statusMsg || `Video lip-sync dari Last Scene (${savedLoopTimeRef.current.toFixed(1)}s) selesai dirender di Cloud GPU!`);
+        await playGeneratedReplyVideo(finalVideoUrl);
+      } else if (statusMsg) {
+        setQaBanner(statusMsg);
       }
     } catch {
       setIsGeneratingVideo(false);
     }
 
-    // 3. Jika belum ada GPU worker (atau fallback), tetap tahan Last Scene + putar suara Neural TTS jawaban Gemini Live
+    // 3. Jika mode Instan atau ZeroGPU fallback, tahan Last Scene + putar suara Neural TTS jawaban Gemini Live
     if (!usedGeneratedVideo) {
       setCurrentStep(`ANSWERING ON LAST SCENE (${savedLoopTimeRef.current.toFixed(1)}s)`);
       await speakText(reply);
@@ -641,7 +720,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
             <span>Live Stage — Per-Product MP4 + Last-Scene Auto Reply</span>
           </h2>
           <p className="text-xs text-slate-400">
-            Ganti produk → MP4 otomatis ikut berganti. Ada pertanyaan → MP4 pause & capture Last Scene → jawab (GPU Lip-Sync / Audio Gemini Live) → lanjut tepat dari detik terakhir!
+            100% Full Cloud: Ganti produk → MP4 otomatis ikut berganti. Ada pertanyaan → MP4 pause & capture Last Scene → render di Cloud ZeroGPU Free / Audio Gemini Live → lanjut tepat dari detik terakhir!
           </p>
         </div>
 
@@ -655,7 +734,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
             }`}
           >
             <Film className="w-3.5 h-3.5" />
-            <span>Upload MP4 per Produk & GPU Worker</span>
+            <span>MP4 per Produk & Cloud GPU</span>
           </button>
 
           <button
@@ -827,27 +906,90 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
             })}
           </div>
 
-          {/* Optional GPU Last-Scene Lip-Sync Worker URL */}
-          <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+          {/* 100% Full-Cloud Last-Scene Video Generator (HuggingFace ZeroGPU Free) */}
+          <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
                 <Cpu className="w-4 h-4" />
-                <span>GPU Last-Scene Video Generator Worker (Opsional — SadTalker / MuseTalk / Cue Studio RTX 4000 / HuggingFace Free)</span>
+                <span>Full-Cloud Last-Scene Video Generator (100% Cloud — Rp0, Tanpa Hardware Lokal)</span>
               </div>
-              <span className="text-[10px] font-mono text-slate-400">
-                {videoWorkerUrl ? 'WORKER CONNECTED' : 'FALLBACK: LAST-SCENE + AUDIO TTS'}
+              <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${
+                cloudVideoEngine === 'audio_last_scene'
+                  ? 'bg-emerald-500/15 text-emerald-300'
+                  : (localHfToken || cloudStatus?.hfTokenConfigured || (cloudVideoEngine === 'custom_cloud_webhook' && videoWorkerUrl))
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-amber-500/15 text-amber-300'
+              }`}>
+                {cloudVideoEngine === 'audio_last_scene'
+                  ? 'CLOUD INSTAN (AUDIO + LAST SCENE)'
+                  : (localHfToken || cloudStatus?.hfTokenConfigured)
+                    ? 'HF ZEROGPU CLOUD READY'
+                    : (cloudVideoEngine === 'custom_cloud_webhook' && videoWorkerUrl)
+                      ? 'CUSTOM CLOUD API READY'
+                      : 'BUTUH HF_TOKEN GRATIS (FALLBACK AUDIO)'}
               </span>
             </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">Engine Cloud Video Balasan:</label>
+                <select
+                  value={cloudVideoEngine}
+                  onChange={(e) => handleSaveCloudEngine(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-cyan-300 font-medium"
+                >
+                  <option value="huggingface_longcat">LongCat-Avatar 1.5 — HuggingFace ZeroGPU Free (Cepat, Rp0)</option>
+                  <option value="huggingface_echomimic">EchoMimic — HuggingFace ZeroGPU Free (Rp0)</option>
+                  <option value="audio_last_scene">Last Scene + Gemini Live Audio (Instan, Rp0)</option>
+                  <option value="custom_cloud_webhook">Custom Cloud HTTPS API (Replicate / Modal / HF Space)</option>
+                </select>
+              </div>
+
+              {(cloudVideoEngine === 'huggingface_longcat' || cloudVideoEngine === 'huggingface_echomimic') ? (
+                <div className="space-y-1">
+                  <label className="text-[11px] text-slate-400">
+                    HuggingFace Free Token ({cloudStatus?.hfTokenConfigured ? 'Sudah aktif di Vercel' : 'Gratis di huggingface.co/settings/tokens'}):
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="password"
+                      value={localHfToken}
+                      onChange={(e) => handleSaveHfToken(e.target.value)}
+                      placeholder={cloudStatus?.hfTokenConfigured ? 'Aktif dari Vercel HF_TOKEN (opsional override)' : 'hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxx'}
+                      className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-200 font-mono"
+                    />
+                    {localHfToken && (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveHfToken('')}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-[11px] text-rose-300 border border-slate-700"
+                      >
+                        Hapus
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : cloudVideoEngine === 'custom_cloud_webhook' ? (
+                <div className="space-y-1">
+                  <label className="text-[11px] text-slate-400">Cloud HTTPS Video API URL (khusus https://):</label>
+                  <input
+                    type="text"
+                    value={videoWorkerUrl}
+                    onChange={(e) => handleSaveWorkerUrl(e.target.value)}
+                    placeholder="https://your-cloud-space.hf.space/generate-reply"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-200 font-mono"
+                  />
+                </div>
+              ) : (
+                <div className="flex items-center text-[11px] text-slate-400 pt-4">
+                  Langsung tahan Last Scene + suara Gemini Live tanpa jeda render (Rp0).
+                </div>
+              )}
+            </div>
+
             <p className="text-[11px] text-slate-400">
-              Saat ada pertanyaan, backend mengirim <span className="font-mono text-slate-300">{'{ lastFrameDataUrl, audioBase64, replyText }'}</span> ke URL ini untuk merender video lip-sync persis dari frame terakhir saat MP4 berhenti. Jika kosong, tetap jalan mulus menahan Last Scene + suara Gemini Live.
+              100% Cloud: saat pertanyaan masuk, Vercel mengirim <span className="font-mono text-slate-300">Last Scene JPEG + Audio MP3 Sari</span> langsung ke <strong>HuggingFace ZeroGPU Cloud</strong> (atau otomatis fallback ke Last Scene + suara Gemini Live jika kuota harian ZeroGPU habis).
             </p>
-            <input
-              type="text"
-              value={videoWorkerUrl}
-              onChange={(e) => handleSaveWorkerUrl(e.target.value)}
-              placeholder="https://worker-gpu-kamu.trycloudflare.com/generate-reply (opsional)"
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono"
-            />
           </div>
         </div>
       )}

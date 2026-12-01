@@ -11984,59 +11984,198 @@ app.post("/api/tts/speak", async (req, res) => {
     });
   }
 });
+var CLOUD_GPU_SPACES = {
+  huggingface_longcat: {
+    spaceBase: "https://victor-longcat-video-avatar-1-5.hf.space",
+    endpointName: "generate",
+    label: "LongCat-Avatar 1.5 (HF ZeroGPU Free)"
+  },
+  huggingface_echomimic: {
+    spaceBase: "https://fffiloni-echomimic.hf.space",
+    endpointName: "generate_video",
+    label: "EchoMimic (HF ZeroGPU Free)"
+  }
+};
+async function synthesizeIndonesianSpeechBuffer(replyText) {
+  if (!replyText) return null;
+  try {
+    const cleanText = String(replyText).trim().slice(0, 450);
+    const cacheKey = `id-ID-GadisNeural:${cleanText}`;
+    let audioBuffer = edgeTtsAudioCache.get(cacheKey);
+    if (!audioBuffer) {
+      const { MsEdgeTTS, OUTPUT_FORMAT } = await import("msedge-tts");
+      const tts = new MsEdgeTTS();
+      await tts.setMetadata("id-ID-GadisNeural", OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+      const { audioStream } = tts.toStream(cleanText);
+      const chunks = [];
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error("Edge-TTS timeout")), 7e3);
+        audioStream.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        audioStream.on("end", () => {
+          clearTimeout(timeout);
+          resolve();
+        });
+        audioStream.on("error", (e) => {
+          clearTimeout(timeout);
+          reject(e);
+        });
+      });
+      audioBuffer = Buffer.concat(chunks);
+      if (audioBuffer.length > 0) edgeTtsAudioCache.set(cacheKey, audioBuffer);
+    }
+    return audioBuffer && audioBuffer.length > 0 ? audioBuffer : null;
+  } catch {
+    return null;
+  }
+}
+app.get("/api/avatar/cloud-status", (_req, res) => {
+  res.json({
+    success: true,
+    fullCloudOnly: true,
+    hfTokenConfigured: Boolean(process.env.HF_TOKEN?.trim()),
+    customWebhookConfigured: Boolean(process.env.VIDEO_GEN_WEBHOOK_URL?.trim()),
+    engines: [
+      { id: "huggingface_longcat", label: CLOUD_GPU_SPACES.huggingface_longcat.label, cost: "Rp0 (HF ZeroGPU Free)" },
+      { id: "huggingface_echomimic", label: CLOUD_GPU_SPACES.huggingface_echomimic.label, cost: "Rp0 (HF ZeroGPU Free)" },
+      { id: "custom_cloud_webhook", label: "Custom Cloud HTTPS API", cost: "Cloud Only" },
+      { id: "audio_last_scene", label: "Last Scene + Gemini Live Audio (Instan)", cost: "Rp0 (Instan)" }
+    ]
+  });
+});
 app.post("/api/avatar/generate-reply", async (req, res) => {
   try {
-    const { lastFrameDataUrl, replyText, sku, workerUrl } = req.body || {};
+    const { lastFrameDataUrl, replyText, sku, engine, workerUrl } = req.body || {};
+    const headerHfToken = typeof req.headers["x-hf-token"] === "string" ? req.headers["x-hf-token"].trim() : "";
+    const hfToken = headerHfToken || process.env.HF_TOKEN?.trim() || "";
+    const selectedEngine = typeof engine === "string" && engine.trim() ? engine.trim() : hfToken ? "huggingface_longcat" : process.env.VIDEO_GEN_WEBHOOK_URL?.trim() ? "custom_cloud_webhook" : "audio_last_scene";
+    if (selectedEngine === "audio_last_scene") {
+      return res.json({
+        success: true,
+        mode: "LAST_FRAME_AUDIO_FALLBACK",
+        generatedVideoUrl: null,
+        message: "Mode Instan Full-Cloud: menahan Last Scene + memutar suara Gemini Live (Rp0)."
+      });
+    }
+    if (selectedEngine === "huggingface_longcat" || selectedEngine === "huggingface_echomimic") {
+      if (!hfToken) {
+        return res.json({
+          success: true,
+          mode: "LAST_FRAME_AUDIO_FALLBACK",
+          generatedVideoUrl: null,
+          needsHfToken: true,
+          message: "Pasang HF_TOKEN gratis (huggingface.co/settings/tokens) untuk render video lip-sync di HuggingFace ZeroGPU Cloud \u2014 sementara menahan Last Scene + suara Gemini Live (Rp0)."
+        });
+      }
+      if (!lastFrameDataUrl || typeof lastFrameDataUrl !== "string" || !lastFrameDataUrl.startsWith("data:image/")) {
+        return res.json({
+          success: true,
+          mode: "LAST_FRAME_AUDIO_FALLBACK",
+          generatedVideoUrl: null,
+          message: "Last Scene frame belum terbaca (pastikan MP4 di Cloudinary / Supabase Storage) \u2014 menahan Last Scene + suara Gemini Live."
+        });
+      }
+      const audioBuffer2 = await synthesizeIndonesianSpeechBuffer(replyText || "");
+      if (!audioBuffer2) {
+        return res.json({
+          success: true,
+          mode: "LAST_FRAME_AUDIO_FALLBACK",
+          generatedVideoUrl: null,
+          message: "Audio TTS tidak tersedia untuk lip-sync \u2014 fallback ke suara browser."
+        });
+      }
+      const space = CLOUD_GPU_SPACES[selectedEngine];
+      const base64Img = lastFrameDataUrl.split(",")[1] || "";
+      const imgBuffer = Buffer.from(base64Img, "base64");
+      const authHeaders = { Authorization: `Bearer ${hfToken}` };
+      const form = new FormData();
+      form.append("files", new Blob([new Uint8Array(imgBuffer)], { type: "image/jpeg" }), "last_scene.jpg");
+      form.append("files", new Blob([new Uint8Array(audioBuffer2)], { type: "audio/mpeg" }), "reply.mp3");
+      const uploadResp = await fetch(`${space.spaceBase}/gradio_api/upload`, {
+        method: "POST",
+        headers: authHeaders,
+        body: form
+      });
+      if (!uploadResp.ok) {
+        return res.json({
+          success: true,
+          mode: "LAST_FRAME_AUDIO_FALLBACK",
+          generatedVideoUrl: null,
+          message: `HuggingFace Cloud Space upload HTTP ${uploadResp.status} \u2014 fallback ke Last Scene + suara Gemini Live.`
+        });
+      }
+      const uploadedPaths = await uploadResp.json();
+      const imgFileData = { path: uploadedPaths[0], meta: { _type: "gradio.FileData" } };
+      const audioFileData = { path: uploadedPaths[1], meta: { _type: "gradio.FileData" } };
+      const payloadData = selectedEngine === "huggingface_longcat" ? [
+        imgFileData,
+        audioFileData,
+        "A friendly Indonesian live commerce host speaking naturally and clearly to the camera while presenting a product.",
+        "480p",
+        42,
+        "Clean speech (fast)",
+        "DBCache faster"
+      ] : [
+        imgFileData,
+        audioFileData,
+        512,
+        512,
+        1200,
+        420,
+        0.1,
+        0.5,
+        12,
+        3,
+        2.5,
+        15,
+        16e3,
+        24,
+        "cuda"
+      ];
+      const callResp = await fetch(`${space.spaceBase}/gradio_api/call/${space.endpointName}`, {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({ data: payloadData })
+      });
+      const callJson = await callResp.json().catch(() => ({}));
+      if (!callResp.ok || !callJson.event_id) {
+        return res.json({
+          success: true,
+          mode: "LAST_FRAME_AUDIO_FALLBACK",
+          generatedVideoUrl: null,
+          message: `HuggingFace ZeroGPU sibuk (${callResp.status}) \u2014 fallback ke Last Scene + suara Gemini Live.`
+        });
+      }
+      return res.json({
+        success: true,
+        mode: "CLOUD_GPU_PENDING",
+        job: {
+          engine: selectedEngine,
+          spaceBase: space.spaceBase,
+          endpointName: space.endpointName,
+          eventId: callJson.event_id
+        },
+        message: `Rendering video Last Scene di ${space.label} (100% Cloud)...`
+      });
+    }
     const targetWorker = typeof workerUrl === "string" && workerUrl.trim() ? workerUrl.trim() : process.env.VIDEO_GEN_WEBHOOK_URL?.trim() || "";
     if (!targetWorker) {
       return res.json({
         success: true,
         mode: "LAST_FRAME_AUDIO_FALLBACK",
         generatedVideoUrl: null,
-        message: "GPU video worker belum dipasang \u2014 menahan Last Scene + memutar suara Gemini Live (Rp0)."
+        message: "Cloud video endpoint belum diisi \u2014 menahan Last Scene + memutar suara Gemini Live (Rp0)."
       });
     }
-    if (!targetWorker.startsWith("https://") && !targetWorker.startsWith("http://localhost") && !targetWorker.startsWith("http://127.0.0.1")) {
+    if (!targetWorker.startsWith("https://")) {
       return res.status(400).json({
         success: false,
-        error: "workerUrl must use https:// (e.g. Cloudflare Tunnel to your RTX 4000 or HuggingFace Space)."
+        error: "Full-Cloud Only: Cloud video API harus menggunakan https:// (tidak menggunakan localhost/hardware lokal)."
       });
     }
-    let audioBase64 = null;
-    if (replyText) {
-      try {
-        const cleanText = String(replyText).trim().slice(0, 600);
-        const cacheKey = `id-ID-GadisNeural:${cleanText}`;
-        let audioBuffer = edgeTtsAudioCache.get(cacheKey);
-        if (!audioBuffer) {
-          const { MsEdgeTTS, OUTPUT_FORMAT } = await import("msedge-tts");
-          const tts = new MsEdgeTTS();
-          await tts.setMetadata("id-ID-GadisNeural", OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-          const { audioStream } = tts.toStream(cleanText);
-          const chunks = [];
-          await new Promise((resolve, reject) => {
-            const timeout = setTimeout(() => reject(new Error("Edge-TTS timeout")), 7e3);
-            audioStream.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-            audioStream.on("end", () => {
-              clearTimeout(timeout);
-              resolve();
-            });
-            audioStream.on("error", (e) => {
-              clearTimeout(timeout);
-              reject(e);
-            });
-          });
-          audioBuffer = Buffer.concat(chunks);
-          if (audioBuffer.length > 0) edgeTtsAudioCache.set(cacheKey, audioBuffer);
-        }
-        if (audioBuffer && audioBuffer.length > 0) {
-          audioBase64 = `data:audio/mpeg;base64,${audioBuffer.toString("base64")}`;
-        }
-      } catch {
-      }
-    }
+    const audioBuffer = await synthesizeIndonesianSpeechBuffer(replyText || "");
+    const audioBase64 = audioBuffer ? `data:audio/mpeg;base64,${audioBuffer.toString("base64")}` : null;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25e3);
+    const timer = setTimeout(() => controller.abort(), 2e4);
     try {
       const workerResp = await fetch(targetWorker, {
         method: "POST",
@@ -12055,7 +12194,7 @@ app.post("/api/avatar/generate-reply", async (req, res) => {
           success: true,
           mode: "LAST_FRAME_AUDIO_FALLBACK",
           generatedVideoUrl: null,
-          message: `GPU worker returned HTTP ${workerResp.status} \u2014 fallback ke Last Scene + suara AI.`
+          message: `Cloud video API HTTP ${workerResp.status} \u2014 fallback ke Last Scene + suara Gemini Live.`
         });
       }
       const ct = workerResp.headers.get("content-type") || "";
@@ -12065,7 +12204,7 @@ app.post("/api/avatar/generate-reply", async (req, res) => {
           success: true,
           mode: "GENERATED_LIPSYNC_VIDEO",
           generatedVideoUrl: `data:${ct.split(";")[0]};base64,${arr.toString("base64")}`,
-          message: "Video balasan lip-sync dari Last Scene berhasil dibuat oleh GPU Worker!"
+          message: "Video balasan lip-sync dari Last Scene selesai dirender di Cloud!"
         });
       }
       const data = await workerResp.json().catch(() => ({}));
@@ -12074,7 +12213,7 @@ app.post("/api/avatar/generate-reply", async (req, res) => {
         success: true,
         mode: generatedUrl ? "GENERATED_LIPSYNC_VIDEO" : "LAST_FRAME_AUDIO_FALLBACK",
         generatedVideoUrl: generatedUrl,
-        message: generatedUrl ? "Video balasan lip-sync dari Last Scene siap diputar!" : data.message || "Worker tidak mengembalikan videoUrl \u2014 fallback ke Last Scene + suara AI."
+        message: generatedUrl ? "Video balasan lip-sync dari Last Scene siap diputar!" : data.message || "Cloud API tidak mengembalikan videoUrl \u2014 fallback ke Last Scene + suara Gemini Live."
       });
     } catch (workerErr) {
       clearTimeout(timer);
@@ -12082,9 +12221,89 @@ app.post("/api/avatar/generate-reply", async (req, res) => {
         success: true,
         mode: "LAST_FRAME_AUDIO_FALLBACK",
         generatedVideoUrl: null,
-        message: `GPU worker offline/timeout (${workerErr?.message || "timeout"}) \u2014 fallback ke Last Scene + suara AI.`
+        message: `Cloud video API timeout (${workerErr?.message || "timeout"}) \u2014 fallback ke Last Scene + suara Gemini Live.`
       });
     }
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+app.post("/api/avatar/generate-reply/poll", async (req, res) => {
+  try {
+    const { spaceBase, endpointName, eventId } = req.body || {};
+    const headerHfToken = typeof req.headers["x-hf-token"] === "string" ? req.headers["x-hf-token"].trim() : "";
+    const hfToken = headerHfToken || process.env.HF_TOKEN?.trim() || "";
+    const allowedSpaces = Object.values(CLOUD_GPU_SPACES).map((s) => s.spaceBase);
+    if (!allowedSpaces.includes(spaceBase) || !endpointName || !eventId) {
+      return res.status(400).json({ success: false, error: "Invalid cloud GPU job descriptor" });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7500);
+    let rawChunk = "";
+    try {
+      const sseResp = await fetch(`${spaceBase}/gradio_api/call/${encodeURIComponent(endpointName)}/${encodeURIComponent(eventId)}`, {
+        headers: hfToken ? { Authorization: `Bearer ${hfToken}` } : {},
+        signal: controller.signal
+      });
+      if (!sseResp.ok || !sseResp.body) {
+        clearTimeout(timer);
+        return res.json({ success: true, status: "FALLBACK", generatedVideoUrl: null, message: `Cloud GPU HTTP ${sseResp.status} \u2014 fallback ke Last Scene + suara AI.` });
+      }
+      const reader = sseResp.body.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        rawChunk += decoder.decode(value, { stream: true });
+        if (rawChunk.includes("event: complete") || rawChunk.includes("event: error")) {
+          controller.abort();
+          break;
+        }
+      }
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
+    if (rawChunk.includes("event: error")) {
+      const isQuota = rawChunk.toLowerCase().includes("quota");
+      return res.json({
+        success: true,
+        status: "FALLBACK",
+        generatedVideoUrl: null,
+        message: isQuota ? "Kuota gratis ZeroGPU HuggingFace harian habis \u2014 otomatis fallback ke Last Scene + suara Gemini Live (Rp0)." : "Cloud GPU gagal merender \u2014 otomatis fallback ke Last Scene + suara Gemini Live (Rp0)."
+      });
+    }
+    if (rawChunk.includes("event: complete")) {
+      const dataLine = rawChunk.split("\n").find((l) => l.startsWith("data: "));
+      if (dataLine) {
+        try {
+          const parsed = JSON.parse(dataLine.slice(6));
+          const first = Array.isArray(parsed) ? parsed[0] : parsed;
+          const videoObj = first?.video || first;
+          const videoUrl = videoObj?.url || (videoObj?.path ? `${spaceBase}/gradio_api/file=${videoObj.path}` : null);
+          if (videoUrl) {
+            return res.json({
+              success: true,
+              status: "COMPLETE",
+              generatedVideoUrl: videoUrl,
+              message: "Video balasan lip-sync dari Last Scene selesai dirender di HuggingFace ZeroGPU Cloud!"
+            });
+          }
+        } catch {
+        }
+      }
+      return res.json({
+        success: true,
+        status: "FALLBACK",
+        generatedVideoUrl: null,
+        message: "Output Cloud GPU tidak memuat video URL \u2014 fallback ke Last Scene + suara Gemini Live."
+      });
+    }
+    return res.json({
+      success: true,
+      status: "PENDING",
+      generatedVideoUrl: null
+    });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }
