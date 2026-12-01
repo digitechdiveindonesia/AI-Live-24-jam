@@ -446,6 +446,121 @@ app.post('/api/tts/speak', async (req: Request, res: Response) => {
   }
 });
 
+// 4.2.2 Last-Scene-to-Video Reply Worker Bridge (SadTalker / MuseTalk / Cue Studio RTX / HuggingFace Free)
+app.post('/api/avatar/generate-reply', async (req: Request, res: Response) => {
+  try {
+    const { lastFrameDataUrl, replyText, sku, workerUrl } = req.body || {};
+    const targetWorker = (typeof workerUrl === 'string' && workerUrl.trim())
+      ? workerUrl.trim()
+      : (process.env.VIDEO_GEN_WEBHOOK_URL?.trim() || '');
+
+    if (!targetWorker) {
+      return res.json({
+        success: true,
+        mode: 'LAST_FRAME_AUDIO_FALLBACK',
+        generatedVideoUrl: null,
+        message: 'GPU video worker belum dipasang — menahan Last Scene + memutar suara Gemini Live (Rp0).'
+      });
+    }
+
+    // Validate URL protocol for SSRF safety
+    if (!targetWorker.startsWith('https://') && !targetWorker.startsWith('http://localhost') && !targetWorker.startsWith('http://127.0.0.1')) {
+      return res.status(400).json({
+        success: false,
+        error: 'workerUrl must use https:// (e.g. Cloudflare Tunnel to your RTX 4000 or HuggingFace Space).'
+      });
+    }
+
+    // Synthesize Indonesian MP3 audio first so the GPU worker can lip-sync exact speech
+    let audioBase64: string | null = null;
+    if (replyText) {
+      try {
+        const cleanText = String(replyText).trim().slice(0, 600);
+        const cacheKey = `id-ID-GadisNeural:${cleanText}`;
+        let audioBuffer = edgeTtsAudioCache.get(cacheKey);
+        if (!audioBuffer) {
+          const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
+          const tts = new MsEdgeTTS();
+          await tts.setMetadata('id-ID-GadisNeural', OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+          const { audioStream } = tts.toStream(cleanText);
+          const chunks: Buffer[] = [];
+          await new Promise<void>((resolve, reject) => {
+            const timeout = setTimeout(() => reject(new Error('Edge-TTS timeout')), 7000);
+            audioStream.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+            audioStream.on('end', () => { clearTimeout(timeout); resolve(); });
+            audioStream.on('error', (e: Error) => { clearTimeout(timeout); reject(e); });
+          });
+          audioBuffer = Buffer.concat(chunks);
+          if (audioBuffer.length > 0) edgeTtsAudioCache.set(cacheKey, audioBuffer);
+        }
+        if (audioBuffer && audioBuffer.length > 0) {
+          audioBase64 = `data:audio/mpeg;base64,${audioBuffer.toString('base64')}`;
+        }
+      } catch {
+        // Worker can still receive replyText if TTS fails
+      }
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+    try {
+      const workerResp = await fetch(targetWorker, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sku: sku || db.session.current_sku || 'SKU-001',
+          lastFrameDataUrl: lastFrameDataUrl || null,
+          replyText: replyText || '',
+          audioBase64
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+
+      if (!workerResp.ok) {
+        return res.json({
+          success: true,
+          mode: 'LAST_FRAME_AUDIO_FALLBACK',
+          generatedVideoUrl: null,
+          message: `GPU worker returned HTTP ${workerResp.status} — fallback ke Last Scene + suara AI.`
+        });
+      }
+
+      const ct = workerResp.headers.get('content-type') || '';
+      if (ct.includes('video/')) {
+        const arr = Buffer.from(await workerResp.arrayBuffer());
+        return res.json({
+          success: true,
+          mode: 'GENERATED_LIPSYNC_VIDEO',
+          generatedVideoUrl: `data:${ct.split(';')[0]};base64,${arr.toString('base64')}`,
+          message: 'Video balasan lip-sync dari Last Scene berhasil dibuat oleh GPU Worker!'
+        });
+      }
+
+      const data: any = await workerResp.json().catch(() => ({}));
+      const generatedUrl = data.videoUrl || data.generatedVideoUrl || data.url || null;
+      return res.json({
+        success: true,
+        mode: generatedUrl ? 'GENERATED_LIPSYNC_VIDEO' : 'LAST_FRAME_AUDIO_FALLBACK',
+        generatedVideoUrl: generatedUrl,
+        message: generatedUrl
+          ? 'Video balasan lip-sync dari Last Scene siap diputar!'
+          : (data.message || 'Worker tidak mengembalikan videoUrl — fallback ke Last Scene + suara AI.')
+      });
+    } catch (workerErr: any) {
+      clearTimeout(timer);
+      return res.json({
+        success: true,
+        mode: 'LAST_FRAME_AUDIO_FALLBACK',
+        generatedVideoUrl: null,
+        message: `GPU worker offline/timeout (${workerErr?.message || 'timeout'}) — fallback ke Last Scene + suara AI.`
+      });
+    }
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // 4.3 Configuration-Driven Provider Switching
 app.post('/api/providers/tts', (req: Request, res: Response) => {
   const { mode } = req.body;

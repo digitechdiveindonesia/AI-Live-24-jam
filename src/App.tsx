@@ -445,7 +445,9 @@ export const App: React.FC = () => {
                 element={
                   <BroadcastStagePage
                     session={session}
+                    products={products}
                     currentProduct={selectedProduct}
+                    onSelectProduct={setSelectedProduct}
                     onStartLive={handleStartLive}
                     onStopLive={handleStopLive}
                   />
