@@ -43,8 +43,22 @@ interface AvatarVideos {
   promoUrl: string;
 }
 
-const STORAGE_KEY = 'sarai_avatar_videos_v1';
+const STORAGE_KEY = 'sarai_avatar_videos_v2';
 const GEMINI_KEY_STORAGE = 'sarai_gemini_api_key_local';
+const DEFAULT_VIDEOS: AvatarVideos = {
+  idleUrl: '/sari-idle.mp4',
+  talkingUrl: '/sari-talking.mp4',
+  promoUrl: '/sari-talking.mp4'
+};
+
+function normalizeVideoUrl(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('dropbox.com') && trimmed.includes('dl=0')) {
+    return trimmed.replace('dl=0', 'raw=1');
+  }
+  return trimmed;
+}
 
 export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   session,
@@ -61,6 +75,8 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const [lastAiSource, setLastAiSource] = useState<string>('READY');
   const [currentStep, setCurrentStep] = useState<string>('STANDBY');
   const [avatarState, setAvatarState] = useState<'IDLE' | 'TALKING' | 'PROMO'>('IDLE');
+  const [videoNeedsTap, setVideoNeedsTap] = useState(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
   const [subtitle, setSubtitle] = useState<string>(
     'Klik "Mulai Selling Loop" atau "Simulasi Banjir 8 Chat" — AI akan menyaring spam, menjawab 1 pertanyaan terbaik dengan video talking + suara Indonesia, dan otomatis lanjut loop MP4 jika kuota gratis harian mentok.'
   );
@@ -79,15 +95,22 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   });
   const [showKeyPanel, setShowKeyPanel] = useState(false);
 
-  // Dual-state Video Avatar configuration (persisted URLs + local MP4 file picker)
+  // Dual-state Video Avatar configuration (defaults to built-in H.264 MP4 studio loops)
   const [videos, setVideos] = useState<AvatarVideos>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          idleUrl: parsed.idleUrl || DEFAULT_VIDEOS.idleUrl,
+          talkingUrl: parsed.talkingUrl || DEFAULT_VIDEOS.talkingUrl,
+          promoUrl: parsed.promoUrl || DEFAULT_VIDEOS.promoUrl
+        };
+      }
     } catch {
       // ignore
     }
-    return { idleUrl: '', talkingUrl: '', promoUrl: '' };
+    return { ...DEFAULT_VIDEOS };
   });
   const [showVideoPanel, setShowVideoPanel] = useState(false);
 
@@ -98,10 +121,43 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const autoLoopRef = useRef(false);
   const answeringRef = useRef(false);
   const mutedRef = useRef(isMuted);
+  const idleVideoRef = useRef<HTMLVideoElement | null>(null);
+  const talkingVideoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     mutedRef.current = isMuted;
   }, [isMuted]);
+
+  const forcePlayVideos = () => {
+    setVideoError(null);
+    const refs = [idleVideoRef.current, talkingVideoRef.current];
+    let anyBlocked = false;
+    refs.forEach((el) => {
+      if (!el) return;
+      el.defaultMuted = true;
+      el.muted = true;
+      el.playsInline = true;
+      el.play().catch(() => {
+        anyBlocked = true;
+        setVideoNeedsTap(true);
+      });
+    });
+    if (!anyBlocked) setVideoNeedsTap(false);
+  };
+
+  useEffect(() => {
+    const refs = [idleVideoRef.current, talkingVideoRef.current];
+    refs.forEach((el) => {
+      if (!el) return;
+      el.defaultMuted = true;
+      el.muted = true;
+      el.playsInline = true;
+      el.load();
+      el.play()
+        .then(() => setVideoNeedsTap(false))
+        .catch(() => setVideoNeedsTap(true));
+    });
+  }, [videos.idleUrl, videos.talkingUrl, videos.promoUrl]);
 
   const fetchQaStatus = () => {
     fetch('/api/qa-picker/status')
@@ -123,12 +179,18 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   }, []);
 
   const persistVideos = (next: AvatarVideos) => {
-    setVideos(next);
+    const normalized: AvatarVideos = {
+      idleUrl: normalizeVideoUrl(next.idleUrl),
+      talkingUrl: normalizeVideoUrl(next.talkingUrl),
+      promoUrl: normalizeVideoUrl(next.promoUrl)
+    };
+    setVideoError(null);
+    setVideos(normalized);
     try {
       const toSave: AvatarVideos = {
-        idleUrl: next.idleUrl.startsWith('blob:') ? '' : next.idleUrl,
-        talkingUrl: next.talkingUrl.startsWith('blob:') ? '' : next.talkingUrl,
-        promoUrl: next.promoUrl.startsWith('blob:') ? '' : next.promoUrl
+        idleUrl: normalized.idleUrl.startsWith('blob:') ? '' : normalized.idleUrl,
+        talkingUrl: normalized.talkingUrl.startsWith('blob:') ? '' : normalized.talkingUrl,
+        promoUrl: normalized.promoUrl.startsWith('blob:') ? '' : normalized.promoUrl
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
     } catch {
@@ -536,27 +598,27 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                 Paste URL MP4 (Supabase Storage / Cloudinary Free) atau pilih langsung file MP4 dari HP/PC — 0 biaya server, otomatis ganti state saat AI berbicara.
               </p>
             </div>
-            {(videos.idleUrl || videos.talkingUrl || videos.promoUrl) && (
-              <button
-                onClick={() => persistVideos({ idleUrl: '', talkingUrl: '', promoUrl: '' })}
-                className="text-[11px] px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
-              >
-                Reset ke Portrait Default
-              </button>
-            )}
+            <button
+              onClick={() => persistVideos({ ...DEFAULT_VIDEOS })}
+              className="text-[11px] px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+            >
+              Reset ke Video Bawaan Sari
+            </button>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {[
-              { key: 'idleUrl' as const, label: '1. Idle Loop (Saat Jeda)', placeholder: 'https://.../host-idle.mp4' },
-              { key: 'talkingUrl' as const, label: '2. Talking Loop (Saat AI Jawab)', placeholder: 'https://.../host-talking.mp4' },
-              { key: 'promoUrl' as const, label: '3. Promo / CTA Loop (Opsional)', placeholder: 'https://.../host-promo.mp4' }
+              { key: 'idleUrl' as const, label: '1. Idle Loop (Saat Jeda)', placeholder: '/sari-idle.mp4 atau https://...' },
+              { key: 'talkingUrl' as const, label: '2. Talking Loop (Saat AI Jawab)', placeholder: '/sari-talking.mp4 atau https://...' },
+              { key: 'promoUrl' as const, label: '3. Promo / CTA Loop (Opsional)', placeholder: '/sari-talking.mp4 atau https://...' }
             ].map((slot) => (
               <div key={slot.key} className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-slate-200">{slot.label}</span>
                   {videos[slot.key] && (
-                    <span className="text-[10px] font-mono text-emerald-400">LOADED</span>
+                    <span className="text-[10px] font-mono text-emerald-400">
+                      {videos[slot.key].startsWith('/sari-') ? 'DEFAULT MP4' : 'CUSTOM'}
+                    </span>
                   )}
                 </div>
                 <input
@@ -568,12 +630,15 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                 />
                 <label className="flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-semibold cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
-                  <span>Pilih MP4 dari HP/PC</span>
+                  <span>Pilih Video dari HP/PC</span>
                   <input
                     type="file"
-                    accept="video/mp4,video/webm"
+                    accept="video/*"
                     className="hidden"
-                    onChange={(e) => handleLocalVideoFile(slot.key, e.target.files?.[0])}
+                    onChange={(e) => {
+                      handleLocalVideoFile(slot.key, e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
                   />
                 </label>
               </div>
@@ -592,12 +657,26 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
         </div>
       )}
 
+      {/* Video Error Notice */}
+      {videoError && (
+        <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-xs text-rose-200 flex items-center justify-between gap-2">
+          <span>{videoError}</span>
+          <button
+            onClick={() => persistVideos({ ...DEFAULT_VIDEOS })}
+            className="px-2.5 py-1 rounded bg-rose-800/80 hover:bg-rose-700 text-white text-[11px] shrink-0"
+          >
+            Pakai Video Default
+          </button>
+        </div>
+      )}
+
       {/* Main Grid: Stage + Live Controls */}
       <div className="grid grid-cols-12 gap-6 items-start">
-        {/* LEFT: Dual-State Video Avatar Canvas */}
+        {/* LEFT: Dual-State Zero-Flicker Crossfade Video Avatar Canvas */}
         <div className="col-span-12 lg:col-span-5 flex justify-center">
           <div
-            className={`relative w-full overflow-hidden rounded-2xl border-2 bg-slate-950 shadow-2xl transition-all ${
+            onClick={forcePlayVideos}
+            className={`relative w-full overflow-hidden rounded-2xl border-2 bg-slate-950 shadow-2xl transition-all cursor-pointer ${
               isVideoLoopOnly
                 ? 'border-amber-400 shadow-amber-500/20'
                 : isSpeaking
@@ -605,24 +684,69 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                   : 'border-[#1E293B]'
             } ${aspect === '9:16' ? 'max-w-[380px] aspect-[9/16]' : 'aspect-video'}`}
           >
-            {activeVideoUrl ? (
-              <video
-                key={activeVideoUrl}
-                src={activeVideoUrl}
-                autoPlay
-                loop
-                muted
-                playsInline
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <img
-                src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=900&auto=format&fit=crop&q=85"
-                alt="Sari AI Live Host"
-                className={`w-full h-full object-cover transition-transform duration-500 ${
-                  isSpeaking || isVideoLoopOnly ? 'scale-[1.04]' : 'scale-100 opacity-90'
-                }`}
-              />
+            {/* Layer 1: Idle Video Loop */}
+            <video
+              ref={idleVideoRef}
+              src={videos.idleUrl || DEFAULT_VIDEOS.idleUrl}
+              autoPlay
+              loop
+              muted
+              playsInline
+              preload="auto"
+              onCanPlay={(e) => {
+                const el = e.currentTarget;
+                el.muted = true;
+                el.play().then(() => setVideoNeedsTap(false)).catch(() => setVideoNeedsTap(true));
+              }}
+              onError={() =>
+                setVideoError('Gagal memutar URL video Idle (pastikan link MP4 langsung / bukan halaman Google Drive, atau pilih file dari HP/PC).')
+              }
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
+                avatarState === 'IDLE' ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+
+            {/* Layer 2: Talking / Promo Video Loop (instant zero-flicker crossfade) */}
+            <video
+              ref={talkingVideoRef}
+              src={
+                avatarState === 'PROMO'
+                  ? (videos.promoUrl || videos.talkingUrl || DEFAULT_VIDEOS.talkingUrl)
+                  : (videos.talkingUrl || DEFAULT_VIDEOS.talkingUrl)
+              }
+              autoPlay
+              loop
+              muted
+              playsInline
+              preload="auto"
+              onCanPlay={(e) => {
+                const el = e.currentTarget;
+                el.muted = true;
+                el.play().then(() => setVideoNeedsTap(false)).catch(() => setVideoNeedsTap(true));
+              }}
+              onError={() =>
+                setVideoError('Gagal memutar URL video Talking/Promo (pastikan format H.264 MP4 / pilih file langsung dari HP/PC).')
+              }
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
+                avatarState !== 'IDLE' ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+
+            {/* Tap-to-Play Overlay if Mobile Browser Battery-Saver Blocked Autoplay */}
+            {videoNeedsTap && (
+              <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/45 backdrop-blur-[2px]">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    forcePlayVideos();
+                  }}
+                  className="flex items-center gap-2 px-5 py-3 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm shadow-xl"
+                >
+                  <Play className="w-5 h-5 fill-current" />
+                  <span>Tap untuk Play Video</span>
+                </button>
+              </div>
             )}
 
             {/* Gradient Overlay */}
@@ -644,7 +768,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                   ? 'border-amber-400/50 text-amber-300'
                   : 'border-white/10 text-emerald-300'
               }`}>
-                {activeVideoUrl ? `MP4:${avatarState}` : `AVATAR:${avatarState}`}
+                MP4:{avatarState}
               </span>
             </div>
 
