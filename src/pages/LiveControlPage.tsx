@@ -6,6 +6,8 @@ interface LiveControlPageProps {
   session: BroadcastSession;
   currentProduct: ProductItem;
   scriptBlocks: { id: string; step: string; content: string; durationSec: number; isActive: boolean }[];
+  onStartLive: () => void;
+  onStopLive: () => void;
   onToggleAi: () => void;
   onToggleTakeover: () => void;
   onSelectScriptBlock: (id: string) => void;
@@ -15,6 +17,8 @@ export const LiveControlPage: React.FC<LiveControlPageProps> = ({
   session,
   currentProduct,
   scriptBlocks,
+  onStartLive,
+  onStopLive,
   onToggleAi,
   onToggleTakeover,
   onSelectScriptBlock
@@ -66,8 +70,12 @@ export const LiveControlPage: React.FC<LiveControlPageProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Host State</span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-800">
-                  SESSION: RUNNING
+                <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                  session.isLive
+                    ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800'
+                    : 'bg-slate-800 text-slate-300 border-slate-700'
+                }`}>
+                  SESSION: {session.isLive ? 'LIVE' : 'STANDBY'}
                 </span>
               </div>
               <span className="px-2.5 py-1 rounded text-xs font-mono font-bold bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
@@ -76,29 +84,41 @@ export const LiveControlPage: React.FC<LiveControlPageProps> = ({
             </div>
 
             {/* Quick Action Buttons */}
-            <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <div className="grid grid-cols-3 gap-2 pt-1">
+              <button
+                onClick={session.isLive ? onStopLive : onStartLive}
+                className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg text-xs font-semibold border transition-all ${
+                  session.isLive
+                    ? 'bg-rose-950/80 hover:bg-rose-900 text-rose-300 border-rose-800'
+                    : 'bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border-emerald-800'
+                }`}
+              >
+                {session.isLive ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                <span>{session.isLive ? 'Stop Live' : 'Start Live'}</span>
+              </button>
+
               <button
                 onClick={onToggleAi}
-                className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-xs font-semibold border transition-all ${
+                className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg text-xs font-semibold border transition-all ${
                   session.isAiHostOn
                     ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                     : 'bg-cyan-500 hover:bg-cyan-400 text-slate-900 border-cyan-400 font-bold'
                 }`}
               >
                 {session.isAiHostOn ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                {session.isAiHostOn ? 'Pause AI' : 'Resume AI'}
+                <span>{session.isAiHostOn ? 'Pause AI' : 'Resume AI'}</span>
               </button>
 
               <button
                 onClick={onToggleTakeover}
-                className={`flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg text-xs font-semibold border transition-all ${
+                className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-lg text-xs font-semibold border transition-all ${
                   session.isMicTakeover
                     ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                     : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                 }`}
               >
                 <Mic className="w-3.5 h-3.5" />
-                {session.isMicTakeover ? 'Release Mic' : 'Take Over'}
+                <span>{session.isMicTakeover ? 'Return to AI' : 'Take Over'}</span>
               </button>
             </div>
           </div>
@@ -127,11 +147,11 @@ export const LiveControlPage: React.FC<LiveControlPageProps> = ({
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-slate-400 uppercase tracking-wider">Current Script Block</span>
               <span className="font-mono text-cyan-400 bg-cyan-950/60 px-2 py-0.5 rounded border border-cyan-800">
-                {currentBlock.step}
+                {currentBlock?.step || 'STANDBY'}
               </span>
             </div>
             <p className="text-sm text-slate-200 leading-relaxed bg-slate-900/60 p-3 rounded-lg border border-slate-800">
-              "{currentBlock.content}"
+              "{currentBlock?.content || 'Memuat script selling loop dari database produk...'}"
             </p>
           </div>
         </div>

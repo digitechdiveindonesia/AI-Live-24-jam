@@ -113,6 +113,8 @@ export class PlatformConnectionRepository {
       refresh_token_expires_at: connectionData.refresh_token_expires_at ?? existing?.refresh_token_expires_at ?? null,
       last_verified_at: connectionData.last_verified_at ?? existing?.last_verified_at ?? null,
       last_error: connectionData.last_error ?? existing?.last_error ?? null,
+      shop_cipher: connectionData.shop_cipher ?? existing?.shop_cipher ?? null,
+      metadata: connectionData.metadata ?? existing?.metadata ?? {},
       created_at: existing?.created_at || now,
       updated_at: now
     };
@@ -137,20 +139,25 @@ export class PlatformConnectionRepository {
   ): Promise<PlatformConnection> {
     const now = Date.now();
     const accessExpiresAt = new Date(now + accessExpiresInSec * 1000).toISOString();
-    const refreshExpiresAt = new Date(now + refreshExpiresInSec * 1000).toISOString();
+    const refreshExpiresAt = refreshToken ? new Date(now + refreshExpiresInSec * 1000).toISOString() : undefined;
 
     const encryptedAccess = tokenEncryptionService.encryptToken(accessToken);
-    const encryptedRefresh = refreshToken ? tokenEncryptionService.encryptToken(refreshToken) : null;
+    const encryptedRefresh = refreshToken ? tokenEncryptionService.encryptToken(refreshToken) : undefined;
 
-    return this.upsert({
+    const updatePayload: Partial<PlatformConnection> & { platform: PlatformType } = {
       platform,
       access_token_encrypted: encryptedAccess,
-      refresh_token_encrypted: encryptedRefresh,
       access_token_expires_at: accessExpiresAt,
-      refresh_token_expires_at: refreshExpiresAt,
       status: 'CONNECTED',
       last_error: null
-    });
+    };
+
+    if (encryptedRefresh !== undefined) {
+      updatePayload.refresh_token_encrypted = encryptedRefresh;
+      updatePayload.refresh_token_expires_at = refreshExpiresAt;
+    }
+
+    return this.upsert(updatePayload);
   }
 
   public async updateStatus(

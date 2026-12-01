@@ -22,6 +22,7 @@ export interface VerifiedProductFacts {
   promoTitle: string;
   variants: ProductVariant[];
   bpomNumber: string;
+  imageUrl?: string;
   approvedClaims: string[];
   restrictedClaims: string[];
 }
@@ -137,6 +138,7 @@ export class ProductVerificationService {
       promoTitle: promo ? promo.title : `${discountPercent}% OFF Live Special`,
       variants,
       bpomNumber: product.metadata?.bpom_number || '',
+      imageUrl: product.metadata?.image_url || '',
       approvedClaims: product.metadata?.claims_approved || [],
       restrictedClaims: product.metadata?.claims_restricted || []
     };
@@ -171,6 +173,7 @@ export class ProductVerificationService {
       promoTitle: promo ? promo.title : `${discountPercent}% OFF Live Special`,
       variants,
       bpomNumber: product.metadata?.bpom_number || '',
+      imageUrl: product.metadata?.image_url || '',
       approvedClaims: product.metadata?.claims_approved || [],
       restrictedClaims: product.metadata?.claims_restricted || []
     };

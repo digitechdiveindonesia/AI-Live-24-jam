@@ -50,6 +50,7 @@ import {
   SEED_SCRIPT_BLOCKS,
   SEED_CHAT_MESSAGES
 } from './seed';
+import { supabaseManager } from './supabaseClient';
 
 export class LiveCommerceDatabase {
   private static instance: LiveCommerceDatabase;
@@ -195,12 +196,29 @@ export class LiveCommerceDatabase {
   public schedules: LiveSchedule[] = [
     {
       id: 'sched-daily-01',
-      name: 'Daily AI Live',
+      name: 'Window 1: Afternoon Live',
       enabled: true,
       timezone: 'Asia/Jakarta',
       daysOfWeek: ['MON', 'TUE', 'WED', 'THU', 'FRI'],
-      startTime: '10:00',
-      endTime: '20:00',
+      startTime: '12:00',
+      endTime: '16:00',
+      grace_period_minutes: 5,
+      auto_start: true,
+      auto_stop: true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    },
+    {
+      id: 'sched-daily-02',
+      name: 'Window 2: Prime Evening Live',
+      enabled: true,
+      timezone: 'Asia/Jakarta',
+      daysOfWeek: ['MON', 'TUE', 'WED', 'THU', 'FRI'],
+      startTime: '20:00',
+      endTime: '00:00',
+      grace_period_minutes: 5,
+      auto_start: true,
+      auto_stop: true,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     }
@@ -617,6 +635,28 @@ export class LiveCommerceDatabase {
     } else {
       this.schedules.push({ ...schedule, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
     }
+
+    const client = supabaseManager.getClient();
+    if (client) {
+      client.from('live_schedules').upsert({
+        id: schedule.id,
+        name: schedule.name,
+        enabled: schedule.enabled,
+        timezone: schedule.timezone,
+        days_of_week: schedule.daysOfWeek || schedule.days_of_week,
+        start_time: schedule.startTime || schedule.start_time,
+        end_time: schedule.endTime || schedule.end_time,
+        grace_period_minutes: schedule.grace_period_minutes || schedule.gracePeriodMinutes || 5,
+        auto_start: schedule.auto_start ?? schedule.autoStart ?? true,
+        auto_stop: schedule.auto_stop ?? schedule.autoStop ?? true,
+        created_at: schedule.createdAt || new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' }).then(
+        () => {},
+        err => console.warn('[Supabase] Non-fatal schedule sync error:', err?.message || err)
+      );
+    }
+
     this.logAudit('SCHEDULE_SAVED', 'OPERATOR', `Schedule ${schedule.id} (${schedule.name}) saved`);
     return schedule;
   }
@@ -625,6 +665,10 @@ export class LiveCommerceDatabase {
     const initLen = this.schedules.length;
     this.schedules = this.schedules.filter(s => s.id !== id);
     if (this.schedules.length < initLen) {
+      const client = supabaseManager.getClient();
+      if (client) {
+        client.from('live_schedules').delete().eq('id', id).then(() => {}, () => {});
+      }
       this.logAudit('SCHEDULE_DELETED', 'OPERATOR', `Schedule ${id} deleted`);
       return true;
     }
@@ -636,6 +680,27 @@ export class LiveCommerceDatabase {
     this.scheduleHistory.unshift(entry);
     if (this.scheduleHistory.length > 50) {
       this.scheduleHistory.pop();
+    }
+
+    const client = supabaseManager.getClient();
+    if (client) {
+      client.from('schedule_history').insert({
+        id: entry.id,
+        schedule_id: entry.scheduleId || (entry as any).schedule_id,
+        session_id: entry.sessionId || (entry as any).session_id,
+        start_time: entry.startTime || (entry as any).start_time,
+        end_time: entry.endTime || (entry as any).end_time,
+        actual_start_time: entry.actualStartTime || (entry as any).actual_start_time,
+        actual_end_time: entry.actualEndTime || (entry as any).actual_end_time,
+        runtime_status: entry.runtimeStatus || (entry as any).runtime_status,
+        stop_reason: entry.stopReason || (entry as any).stop_reason,
+        recovery_count: entry.recoveryCount || (entry as any).recovery_count,
+        incident_count: entry.incidentCount || (entry as any).incident_count,
+        created_at: new Date().toISOString()
+      }).then(
+        () => {},
+        err => console.warn('[Supabase] Non-fatal schedule history sync error:', err?.message || err)
+      );
     }
   }
 

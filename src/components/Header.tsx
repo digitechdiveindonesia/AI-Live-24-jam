@@ -1,5 +1,5 @@
 import React from 'react';
-import { Radio, Mic, Pause, Play, AlertOctagon } from 'lucide-react';
+import { Radio, Mic, Pause, Play, AlertOctagon, Clock, Menu } from 'lucide-react';
 
 interface HeaderProps {
   isLive: boolean;
@@ -8,6 +8,9 @@ interface HeaderProps {
   isAiHostOn: boolean;
   isPaused: boolean;
   isMicTakeover: boolean;
+  onOpenMenu?: () => void;
+  onStartLive: () => void;
+  onStopLive: () => void;
   onToggleAi: () => void;
   onTogglePause: () => void;
   onToggleMic: () => void;
@@ -21,33 +24,58 @@ export const Header: React.FC<HeaderProps> = ({
   isAiHostOn,
   isPaused,
   isMicTakeover,
+  onOpenMenu,
+  onStartLive,
+  onStopLive,
   onToggleAi,
   onTogglePause,
   onToggleMic,
   onEmergencyStop
 }) => {
   return (
-    <header className="h-14 px-6 bg-[#0F172A]/90 backdrop-blur border-b border-[#1E293B] flex items-center justify-between z-10 shrink-0">
+    <header className="h-14 px-3 sm:px-6 bg-[#0F172A]/90 backdrop-blur border-b border-[#1E293B] flex items-center justify-between gap-2 z-10 shrink-0">
       {/* Left: Broadcast Status */}
-      <div className="flex items-center gap-4">
-        {/* LIVE status */}
-        <div className={`flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-semibold uppercase tracking-wider ${
-          isLive ? 'bg-red-500/10 text-red-400 border border-red-500/20' : 'bg-slate-800 text-slate-400'
-        }`}>
-          <span className={`w-2 h-2 rounded-full ${isLive ? 'bg-red-500 animate-ping' : 'bg-slate-500'}`} />
-          {isLive ? 'LIVE' : 'OFFLINE'}
-        </div>
+      <div className="flex items-center gap-2 sm:gap-4 min-w-0">
+        {onOpenMenu && (
+          <button
+            onClick={onOpenMenu}
+            className="lg:hidden p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200"
+            aria-label="Open menu"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+        )}
+
+        {/* LIVE status / Start-Stop button */}
+        <button
+          onClick={isLive ? onStopLive : onStartLive}
+          title={isLive ? 'Stop Live Broadcast' : 'Start Live Broadcast'}
+          className={`flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-semibold uppercase tracking-wider transition-colors border shrink-0 ${
+            isLive
+              ? 'bg-red-500/10 hover:bg-red-500/20 text-red-400 border-red-500/30'
+              : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+          }`}
+        >
+          <span className={`w-2 h-2 rounded-full ${isLive ? 'bg-red-500 animate-ping' : 'bg-emerald-500'}`} />
+          {isLive ? 'STOP LIVE' : 'START LIVE'}
+        </button>
 
         {/* Session ID */}
-        <div className="flex items-center gap-1.5 text-xs text-slate-300 font-mono">
+        <div className="hidden md:flex items-center gap-1.5 text-xs text-slate-300 font-mono">
           <span className="text-slate-500">SESSION:</span>
           <span className="font-semibold text-slate-200">{sessionId}</span>
         </div>
 
         {/* Current Platform */}
-        <div className="flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 border border-slate-700 text-slate-300">
+        <div className="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 border border-slate-700 text-slate-300">
           <Radio className="w-3 h-3 text-cyan-400" />
           <span>{platform}</span>
+        </div>
+
+        {/* Minimal Schedule Status */}
+        <div className="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 border border-slate-700 text-slate-300">
+          <Clock className="w-3 h-3 text-emerald-400" />
+          <span>12:00–16:00 & 20:00–00:00 WIB</span>
         </div>
       </div>
 
@@ -87,7 +115,7 @@ export const Header: React.FC<HeaderProps> = ({
             }`}
           >
             <Mic className="w-3.5 h-3.5" />
-            <span>{isMicTakeover ? 'Release Mic' : 'Take Over'}</span>
+            <span>{isMicTakeover ? 'Return to AI' : 'Take Over'}</span>
           </button>
 
           <button

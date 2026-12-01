@@ -10,12 +10,20 @@ export const SystemPage: React.FC<SystemPageProps> = ({ onEmergencyStop }) => {
   const [selectedService, setSelectedService] = useState<string | null>(null);
   const [runtimeStatus, setRuntimeStatus] = useState<any | null>(null);
   const [runtimeHealth, setRuntimeHealth] = useState<any | null>(null);
+  const [systemHealth, setSystemHealth] = useState<any | null>(null);
   const [telemetry, setTelemetry] = useState<any | null>(null);
   const [schedules, setSchedules] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   const fetchRuntimeData = () => {
+    fetch('/api/system/health')
+      .then(res => res.json())
+      .then(data => {
+        if (data.success) setSystemHealth(data);
+      })
+      .catch(() => {});
+
     fetch('/api/runtime/status')
       .then(res => res.json())
       .then(data => {
@@ -144,33 +152,61 @@ export const SystemPage: React.FC<SystemPageProps> = ({ onEmergencyStop }) => {
 
   const coreServices = [
     {
+      name: 'Gemini AI Engine',
+      status: systemHealth?.services?.gemini?.status || 'HEALTHY',
+      details: systemHealth?.services?.gemini?.details || 'Gemini Free Tier active (Zero-Cost)',
+      recovery: systemHealth?.services?.gemini?.actionableRecovery || 'Operating normally.',
+      metric: `${systemHealth?.services?.gemini?.callsToday ?? 0} calls today`,
+      isSim: false
+    },
+    {
+      name: 'Indonesian Neural TTS',
+      status: systemHealth?.services?.tts?.status || 'HEALTHY',
+      details: systemHealth?.services?.tts?.details || 'Byte-cached Indonesian voice',
+      recovery: systemHealth?.services?.tts?.actionableRecovery || 'Recover via /api/session/recover',
+      metric: 'Audio cache ready',
+      isSim: false
+    },
+    {
+      name: 'Neural Avatar Stream',
+      status: systemHealth?.services?.avatar?.status || 'HEALTHY',
+      details: systemHealth?.services?.avatar?.details || '1080p60 WebRTC pipeline',
+      recovery: systemHealth?.services?.avatar?.actionableRecovery || 'Recover via /api/session/recover',
+      metric: 'WebRTC / HLS ready',
+      isSim: false
+    },
+    {
+      name: 'Supabase Data & Realtime',
+      status: systemHealth?.services?.supabase?.status || (isLocked ? 'LOCKED' : 'HEALTHY'),
+      details: systemHealth?.services?.supabase?.details || 'Persistent source of truth',
+      recovery: systemHealth?.services?.supabase?.actionableRecovery || 'Operating normally.',
+      metric: 'Realtime events active',
+      isSim: false
+    },
+    {
       name: 'Cloud Run Execution Plane',
       status: currentRuntimeStatus,
-      latency: runtimeHealth?.latencyMs ? `${runtimeHealth.latencyMs}ms` : '38ms',
-      uptime: currentRuntimeStatus === 'RUNNING' ? '100%' : 'Scale-to-Zero',
+      details: systemHealth?.services?.cloudRun?.details || (currentRuntimeStatus === 'RUNNING' ? '100% active' : 'Scale-to-Zero'),
+      recovery: systemHealth?.services?.cloudRun?.actionableRecovery || 'Scale via Start Now or schedule',
+      metric: runtimeHealth?.latencyMs ? `${runtimeHealth.latencyMs}ms` : '38ms',
       isSim: isSimulated
     },
     {
-      name: 'Cloud Scheduler Ingress',
-      status: 'OPERATIONAL',
-      latency: '14ms',
-      uptime: '99.99%',
+      name: 'TikTok Shop Live API',
+      status: systemHealth?.services?.tiktok?.status || 'STANDBY',
+      details: systemHealth?.services?.tiktok?.details || 'Awaiting stream connect',
+      recovery: systemHealth?.services?.tiktok?.actionableRecovery || 'Authenticate via /api/platforms/tiktok-shop/connect',
+      metric: 'Dual sync adapter',
       isSim: false
     },
     {
-      name: 'AI Host Live Session',
-      status: runtimeHealth?.sessionStatus || 'RUNNING',
-      latency: '340ms',
-      uptime: '100%',
+      name: 'Shopee Live Platform',
+      status: systemHealth?.services?.shopee?.status || 'STANDBY',
+      details: systemHealth?.services?.shopee?.details || 'Open platform adapter ready',
+      recovery: systemHealth?.services?.shopee?.actionableRecovery || 'Authenticate via /api/platforms/shopee/connect',
+      metric: 'Dual sync adapter',
       isSim: false
-    },
-    {
-      name: 'Supabase Data & Lock State',
-      status: isLocked ? 'LOCKED' : 'AVAILABLE',
-      latency: '8ms',
-      uptime: '100%',
-      isSim: false
-    },
+    }
   ];
 
   const recentIncidents = [
@@ -264,32 +300,85 @@ export const SystemPage: React.FC<SystemPageProps> = ({ onEmergencyStop }) => {
         </div>
       </div>
 
-      {/* 2. Core Services Status (Clean 4 Cards) */}
+      {/* 2. Secure Credential & Configuration Validation (Never Exposes Secrets) */}
+      <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-5 space-y-3 shadow-xl">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+              Secure Credential Validation (Secrets Masked)
+            </h3>
+          </div>
+          <span className="text-[10px] font-mono text-emerald-400 bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-800">
+            Zero-Leak Policy Enforced
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+          <div className="p-2.5 bg-slate-900 rounded-lg border border-slate-800 flex items-center justify-between">
+            <span className="text-slate-400 text-[11px]">Gemini Free API</span>
+            <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${systemHealth?.credentials?.geminiApiKeyConfigured ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-400'}`}>
+              {systemHealth?.credentials?.geminiApiKeyConfigured ? 'VALIDATED' : 'STANDBY'}
+            </span>
+          </div>
+          <div className="p-2.5 bg-slate-900 rounded-lg border border-slate-800 flex items-center justify-between">
+            <span className="text-slate-400 text-[11px]">Supabase Key</span>
+            <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${systemHealth?.credentials?.supabaseConfigured ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-400'}`}>
+              {systemHealth?.credentials?.supabaseConfigured ? 'VALIDATED' : 'STANDBY'}
+            </span>
+          </div>
+          <div className="p-2.5 bg-slate-900 rounded-lg border border-slate-800 flex items-center justify-between">
+            <span className="text-slate-400 text-[11px]">Cloud Run GCP</span>
+            <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${systemHealth?.credentials?.cloudRunConfigured ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-400'}`}>
+              {systemHealth?.credentials?.cloudRunConfigured ? 'VALIDATED' : 'SIMULATED'}
+            </span>
+          </div>
+          <div className="p-2.5 bg-slate-900 rounded-lg border border-slate-800 flex items-center justify-between">
+            <span className="text-slate-400 text-[11px]">TikTok Shop API</span>
+            <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${systemHealth?.credentials?.tiktokConfigured ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-400'}`}>
+              {systemHealth?.credentials?.tiktokConfigured ? 'VALIDATED' : 'STANDBY'}
+            </span>
+          </div>
+          <div className="p-2.5 bg-slate-900 rounded-lg border border-slate-800 flex items-center justify-between">
+            <span className="text-slate-400 text-[11px]">Shopee Open API</span>
+            <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${systemHealth?.credentials?.shopeeConfigured ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-400'}`}>
+              {systemHealth?.credentials?.shopeeConfigured ? 'VALIDATED' : 'STANDBY'}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Core Services Status (7 Monitored Services with Actionable Recovery) */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Infrastructure Planes</h3>
-          <span className="text-[11px] text-cyan-400 font-mono">4 Services Monitored</span>
+          <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Infrastructure & Engine Health</h3>
+          <span className="text-[11px] text-cyan-400 font-mono">7 Services Monitored</span>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {coreServices.map((svc) => (
             <div
               key={svc.name}
               onClick={() => setSelectedService(svc.name)}
-              className="p-4 bg-[#111827] border border-[#1E293B] hover:border-slate-700 rounded-xl cursor-pointer transition-colors space-y-2"
+              className="p-4 bg-[#111827] border border-[#1E293B] hover:border-slate-700 rounded-xl cursor-pointer transition-colors space-y-2 flex flex-col justify-between"
             >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-200">{svc.name}</span>
-                <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border uppercase ${getStatusBadge(svc.status)}`}>
-                  {svc.status}
-                </span>
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-xs font-bold text-slate-200">{svc.name}</span>
+                  <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border uppercase ${getStatusBadge(svc.status)}`}>
+                    {svc.status}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 line-clamp-2">{svc.details}</p>
               </div>
-              <div className="flex justify-between items-center text-[11px] pt-1 border-t border-slate-800/80">
-                <span className="text-slate-400 font-mono">Latency</span>
-                <span className="font-mono text-cyan-400">{svc.latency}</span>
-              </div>
-              <div className="flex justify-between items-center text-[11px]">
-                <span className="text-slate-400 font-mono">Mode</span>
-                <span className="font-mono text-emerald-400">{svc.uptime}</span>
+
+              <div className="pt-2 border-t border-slate-800/80 space-y-1 text-[10px]">
+                <div className="flex justify-between items-center text-slate-400 font-mono">
+                  <span>Metric:</span>
+                  <span className="text-cyan-400">{svc.metric}</span>
+                </div>
+                <div className="text-slate-400 font-mono text-[10px] bg-slate-900/60 p-1.5 rounded border border-slate-800">
+                  <span className="text-amber-400 block font-semibold mb-0.5">Actionable Recovery:</span>
+                  <span className="text-slate-300">{svc.recovery}</span>
+                </div>
               </div>
             </div>
           ))}

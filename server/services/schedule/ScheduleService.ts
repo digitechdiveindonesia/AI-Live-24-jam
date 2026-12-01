@@ -146,11 +146,11 @@ export class ScheduleService {
 
     const s1 = toMinutes(start1);
     let e1 = toMinutes(end1);
-    if (e1 < s1) e1 += 1440; // Cross-midnight adjustment
+    if (e1 <= s1 || end1 === '00:00') e1 += 1440; // Cross-midnight adjustment
 
     const s2 = toMinutes(start2);
     let e2 = toMinutes(end2);
-    if (e2 < s2) e2 += 1440;
+    if (e2 <= s2 || end2 === '00:00') e2 += 1440;
 
     return Math.max(s1, s2) < Math.min(e1, e2);
   }
@@ -253,14 +253,14 @@ export class ScheduleService {
 
     const curMin = curH * 60 + curM;
     const startMin = startH * 60 + startM;
-    const endMin = endH * 60 + endM;
+    const effectiveEndMin = (endH === 0 && endM === 0) ? 1440 : endH * 60 + endM;
 
-    if (endMin > startMin) {
-      // Normal schedule (e.g. 10:00 to 20:00)
-      return curMin >= startMin && curMin < endMin;
+    if (effectiveEndMin > startMin) {
+      // Normal schedule (e.g. 12:00 to 16:00, or 20:00 to 00:00 ending at midnight)
+      return curMin >= startMin && curMin < effectiveEndMin;
     } else {
       // Cross-midnight schedule (e.g. 22:00 to 04:00)
-      return curMin >= startMin || curMin < endMin;
+      return curMin >= startMin || curMin < effectiveEndMin;
     }
   }
 
@@ -328,7 +328,12 @@ export class ScheduleService {
 
     const nextStartDate = new Date(fromDate.getTime() + daysUntilStart * 86400000);
     const nextStartIso = nextStartDate.toISOString().split('T')[0] + `T${schedule.startTime}:00`;
-    const nextEndIso = nextStartDate.toISOString().split('T')[0] + `T${schedule.endTime}:00`;
+
+    const [endH, endM] = schedule.endTime.split(':').map(Number);
+    const endMin = (endH === 0 && endM === 0) ? 1440 : endH * 60 + endM;
+    const isOvernight = endMin <= startMin;
+    const nextEndDate = new Date(nextStartDate.getTime() + (isOvernight ? 86400000 : 0));
+    const nextEndIso = nextEndDate.toISOString().split('T')[0] + `T${schedule.endTime}:00`;
 
     const nextStartTime = new Date(nextStartIso).toISOString();
     const nextEndTime = new Date(nextEndIso).toISOString();

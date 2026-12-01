@@ -31,6 +31,9 @@ export interface BroadcastSession {
   isMicTakeover: boolean;
   activeState: string;
   liveTranscript: string;
+  chatActivityPerMin?: number;
+  aiHandledRate?: number;
+  isRealTestMode?: boolean;
 }
 
 export interface LiveChatMessage {

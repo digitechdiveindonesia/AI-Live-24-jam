@@ -416,6 +416,8 @@ export interface PlatformConnection {
   refresh_token_expires_at?: string | null;
   last_verified_at?: string | null;
   last_error?: string | null;
+  shop_cipher?: string | null;
+  metadata?: Record<string, any>;
   created_at?: string;
   updated_at?: string;
 

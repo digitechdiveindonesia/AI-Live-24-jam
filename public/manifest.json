@@ -1,0 +1,18 @@
+{
+  "name": "Sari AI Live 24/7 — Control Plane",
+  "short_name": "Sari AI Live",
+  "description": "100% Free Cloud AI Live Shopping Host & Multi-Platform Control Dashboard",
+  "start_url": "/stage",
+  "display": "standalone",
+  "background_color": "#0B0F19",
+  "theme_color": "#0F172A",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

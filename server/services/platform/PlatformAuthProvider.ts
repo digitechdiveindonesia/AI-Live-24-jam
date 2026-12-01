@@ -66,10 +66,15 @@ export class RealAndMockPlatformAuthProvider implements PlatformAuthProvider {
     const isConfigured = platformConfigService.isConfigured(platform);
     const creds = platformConfigService.getInternalCredentials(platform);
 
+    const isProd = platformConfigService.getEnvironment() === 'PRODUCTION';
+
     if (platform === 'TIKTOK') {
-      if (isConfigured && creds?.clientKey) {
+      if (isConfigured && creds?.clientKey && creds?.redirectUri) {
         // Official TikTok Shop Partner Authorization endpoint
-        return `https://services.tiktokshops.com/open/authorize?app_key=${creds.clientKey}&state=${csrfState}&redirect_uri=${encodeURIComponent(creds.redirectUri || '')}`;
+        return `https://services.tiktokshops.com/open/authorize?app_key=${creds.clientKey}&state=${csrfState}&redirect_uri=${encodeURIComponent(creds.redirectUri)}`;
+      }
+      if (isProd) {
+        throw new Error('CONFIGURATION_ERROR: TikTok Shop OAuth credentials (TIKTOK_CLIENT_KEY, TIKTOK_CLIENT_SECRET, TIKTOK_REDIRECT_URI) not configured in production.');
       }
       return `https://services.tiktokshops.com/open/authorize?service_id=mock_demo&state=${csrfState}&simulation=true`;
     } else if (platform === 'SHOPEE') {
@@ -81,9 +86,15 @@ export class RealAndMockPlatformAuthProvider implements PlatformAuthProvider {
         const sign = crypto.createHmac('sha256', creds.partnerKey).update(baseString).digest('hex');
         return `https://partner.shopeemobile.com${path}?partner_id=${creds.partnerId}&timestamp=${timestamp}&sign=${sign}&redirect=${encodeURIComponent(creds.redirectUri || '')}&state=${csrfState}`;
       }
+      if (isProd) {
+        throw new Error('CONFIGURATION_ERROR: Shopee Open Platform credentials (SHOPEE_PARTNER_ID, SHOPEE_PARTNER_KEY) not configured in production.');
+      }
       return `https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=mock_demo&state=${csrfState}&simulation=true`;
     }
 
+    if (isProd) {
+      throw new Error(`CONFIGURATION_ERROR: Platform ${platform} credentials not configured in production.`);
+    }
     return `https://oauth.simulated.platform.local/authorize?platform=${platform}&state=${csrfState}`;
   }
 
@@ -116,6 +127,10 @@ export class RealAndMockPlatformAuthProvider implements PlatformAuthProvider {
     }
 
     const isMock = code.startsWith('mock_') || code.startsWith('sim_');
+    const isProd = platformConfigService.getEnvironment() === 'PRODUCTION';
+    if (isProd && isMock) {
+      throw new Error('SECURITY_ERROR: Mock/simulated authorization codes are strictly forbidden in production.');
+    }
     const accountId = platform === 'TIKTOK' ? 'sari_glow_official_tt' : 'sari_glow_shopee_mall';
     const shopId = platform === 'TIKTOK' ? 'ID_TIKTOK_SHOP_88921' : 'SHOPEE_SHOP_29104';
 

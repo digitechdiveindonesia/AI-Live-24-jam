@@ -292,6 +292,105 @@ export class PlatformConnectionService {
       `Platform ${platform} switched to SAFE MODE / DEGRADED: ${errorReason}`
     );
   }
+
+  /**
+   * One-Time Platform Connection Readiness:
+   * On server startup, verifies existing connections:
+   * 1. Unconfigured platforms remain NOT_CONFIGURED.
+   * 2. Inspects server-side stored tokens in repository / Supabase.
+   * 3. If access token is expired, automatically triggers refresh.
+   * 4. If refresh fails, transitions status to REQUIRES_REAUTH in repository / Supabase.
+   * 5. Preserves capability detection and never exposes tokens or secrets.
+   */
+  public async verifyExistingConnections(): Promise<SafePlatformConnection[]> {
+    const platforms: PlatformType[] = ['TIKTOK', 'SHOPEE'];
+    const updatedStatuses: SafePlatformConnection[] = [];
+
+    for (const platform of platforms) {
+      const isConfigured = platformConfigService.isConfigured(platform);
+
+      if (!isConfigured) {
+        if (process.env.NODE_ENV !== 'test') {
+          await platformConnectionRepository.updateStatus(platform, 'NOT_CONFIGURED');
+        }
+        const current = this.getStatus(platform);
+        current.connectionStatus = 'NOT_CONFIGURED';
+        current.missingConfig = platformConfigService.getMissingFields(platform);
+        current.lastHealthCheck = new Date().toISOString();
+        this.connections.set(platform, current);
+        updatedStatuses.push({ ...current });
+        continue;
+      }
+
+      // Read server-side connection record from repository (backed by Supabase)
+      const conn = await platformConnectionRepository.getByPlatform(platform);
+      const tokens = await platformConnectionRepository.getDecryptedTokens(platform);
+
+      if (!tokens.accessToken && !tokens.refreshToken) {
+        await platformConnectionRepository.updateStatus(platform, 'NOT_CONFIGURED');
+        const current = this.getStatus(platform);
+        current.connectionStatus = 'NOT_CONFIGURED';
+        current.missingConfig = platformConfigService.getMissingFields(platform);
+        this.connections.set(platform, current);
+        updatedStatuses.push({ ...current });
+        continue;
+      }
+
+      // Check if access token is expired
+      const isExpired = conn?.access_token_expires_at
+        ? new Date(conn.access_token_expires_at).getTime() <= Date.now()
+        : false;
+
+      let report: {
+        healthy: boolean;
+        status: string;
+        capabilities: Record<string, any>;
+      };
+
+      if (isExpired) {
+        // Automatically refresh token if expired
+        let refreshRes: { success: boolean; error?: string };
+        if (platform === 'TIKTOK') {
+          refreshRes = await tikTokShopAuthProvider.refreshAccessToken();
+        } else {
+          refreshRes = await shopeeAuthProvider.refreshAccessToken();
+        }
+
+        if (!refreshRes.success) {
+          await platformConnectionRepository.updateStatus(
+            platform,
+            'REQUIRES_REAUTH',
+            refreshRes.error || 'Token expired and automatic refresh failed'
+          );
+          const current = this.getStatus(platform);
+          current.connectionStatus = 'REQUIRES_REAUTH';
+          current.lastError = refreshRes.error || 'Token expired and automatic refresh failed';
+          current.lastHealthCheck = new Date().toISOString();
+          this.connections.set(platform, current);
+          updatedStatuses.push({ ...current });
+          continue;
+        }
+      }
+
+      // Execute provider verification
+      if (platform === 'TIKTOK') {
+        report = await tikTokShopAuthProvider.verifyConnection();
+      } else {
+        report = await shopeeAuthProvider.verifyConnection();
+      }
+
+      const current = this.getStatus(platform);
+      current.connectionStatus = report.status as PlatformConnectionStatus;
+      current.lastHealthCheck = new Date().toISOString();
+      current.accountReference = conn?.external_account_id || current.accountReference;
+      current.shopReference = conn?.external_shop_id || current.shopReference;
+      current.lastError = report.healthy ? null : (report as any).details || null;
+      this.connections.set(platform, current);
+      updatedStatuses.push({ ...current });
+    }
+
+    return updatedStatuses;
+  }
 }
 
 export const platformConnectionService = PlatformConnectionService.getInstance();

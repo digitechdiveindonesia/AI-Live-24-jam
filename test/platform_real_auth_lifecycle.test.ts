@@ -44,22 +44,38 @@ test('3. TikTok Token Exchange - Mocked HTTP Provider Success Path', async () =>
   platformConfigService.setConfigOverride('TIKTOK_CLIENT_KEY', 'partner_app_key_12345');
   platformConfigService.setConfigOverride('TIKTOK_CLIENT_SECRET', 'partner_app_secret_abcde');
 
-  // Inject mocked HTTP fetch
+  // Inject mocked HTTP fetch for token exchange and authorized shop resolution
   tikTokShopAuthProvider.setFetchFn(async (url: string) => {
-    assert.ok(url.includes('auth.tiktok-shops.com/api/v2/token/get'));
-    return new Response(JSON.stringify({
-      code: 0,
-      message: 'success',
-      data: {
-        access_token: 'live_tt_token_real_7761',
-        refresh_token: 'live_tt_refresh_real_8892',
-        access_token_expire_in: 86400,
-        refresh_token_expire_in: 2592000,
-        open_id: 'seller_open_id_indonesia_01',
-        seller_name: 'PT Sari Glow Nusantara',
-        scope: ['seller.shop.read', 'product.read', 'product.write', 'order.read']
-      }
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    if (url.includes('auth.tiktok-shops.com/api/v2/token/get')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        message: 'success',
+        data: {
+          access_token: 'live_tt_token_real_7761',
+          refresh_token: 'live_tt_refresh_real_8892',
+          access_token_expire_in: 86400,
+          refresh_token_expire_in: 2592000,
+          open_id: 'seller_open_id_indonesia_01',
+          seller_name: 'PT Sari Glow Nusantara',
+          scope: ['seller.shop.read', 'product.read', 'product.write', 'order.read']
+        }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/authorization/202309/shops')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        message: 'success',
+        data: {
+          shops: [{
+            id: 'ID_TIKTOK_SHOP_88921',
+            cipher: 'CIPHER_ID_88921',
+            name: 'PT Sari Glow Nusantara',
+            region: 'ID'
+          }]
+        }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ code: 0, message: 'ok' }), { status: 200 });
   });
 
   const state = oAuthStateService.generateState('TIKTOK');
@@ -67,10 +83,12 @@ test('3. TikTok Token Exchange - Mocked HTTP Provider Success Path', async () =>
 
   assert.equal(callbackRes.success, true);
   assert.equal(callbackRes.accountId, 'seller_open_id_indonesia_01');
+  assert.equal(callbackRes.shopId, 'ID_TIKTOK_SHOP_88921');
 
   // Verify tokens are stored encrypted and NOT in plaintext
   const conn = await platformConnectionRepository.getByPlatform('TIKTOK');
   assert.equal(conn?.status, 'CONNECTED');
+  assert.equal(conn?.shop_cipher, 'CIPHER_ID_88921');
   assert.ok(conn?.access_token_encrypted);
   assert.notEqual(conn?.access_token_encrypted, 'live_tt_token_real_7761', 'Access token must be encrypted in storage');
 
@@ -375,6 +393,24 @@ test('18. Connection Verification Workflow - Identity, Reachability, and Capabil
 
   await platformConnectionRepository.updateTokens('TIKTOK', 'valid_verified_token', 'valid_refresh', 86400);
 
+  tikTokShopAuthProvider.setFetchFn(async (url: string) => {
+    if (url.includes('/authorization/202309/shops')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        message: 'success',
+        data: {
+          shops: [{
+            id: 'shop_test_123',
+            cipher: 'cipher_test_123',
+            name: 'Test Verified Shop',
+            region: 'ID'
+          }]
+        }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ code: 0, message: 'ok' }), { status: 200 });
+  });
+
   const report = await tikTokShopAuthProvider.verifyConnection();
   assert.equal(report.healthy, true);
   assert.equal(report.status, 'CONNECTED');
@@ -383,6 +419,7 @@ test('18. Connection Verification Workflow - Identity, Reachability, and Capabil
   const auditLogs = db.getAuditLogs();
   assert.ok(auditLogs.some(a => a.action === 'PLATFORM_VERIFICATION_SUCCEEDED'));
 
+  tikTokShopAuthProvider.resetFetchFn();
   platformConfigService.clearOverrides();
 });
 
@@ -392,4 +429,323 @@ test('19. Not-Configured Platform Behavior', async () => {
   const report = await tikTokShopAuthProvider.verifyConnection();
   assert.equal(report.healthy, false);
   assert.equal(report.status, 'NOT_CONFIGURED');
+});
+
+test('20. Startup Connection Verification - Unconfigured Platforms Kept As NOT_CONFIGURED', async () => {
+  platformConfigService.clearOverrides();
+
+  const results = await platformConnectionService.verifyExistingConnections();
+  assert.ok(Array.isArray(results));
+  const tiktok = results.find(r => r.platform === 'TIKTOK');
+  const shopee = results.find(r => r.platform === 'SHOPEE');
+
+  assert.equal(tiktok?.connectionStatus, 'NOT_CONFIGURED');
+  assert.equal(shopee?.connectionStatus, 'NOT_CONFIGURED');
+});
+
+test('21. Startup Connection Verification - Automatically Refreshes Expired Access Tokens', async () => {
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_KEY', 'partner_app_key_12345');
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_SECRET', 'partner_app_secret_abcde');
+
+  // Seed expired token (-10 seconds)
+  await platformConnectionRepository.updateTokens('TIKTOK', 'expired_access_token', 'valid_refresh_token_99', -10);
+
+  let refreshedCalled = false;
+  tikTokShopAuthProvider.setFetchFn(async (url: string) => {
+    if (url.includes('/api/v2/token/refresh')) {
+      refreshedCalled = true;
+      return new Response(JSON.stringify({
+        code: 0,
+        message: 'success',
+        data: {
+          access_token: 'refreshed_startup_token_101',
+          refresh_token: 'valid_refresh_token_99',
+          access_token_expire_in: 86400
+        }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/authorization/202309/shops')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        message: 'success',
+        data: {
+          shops: [{
+            id: 'shop_startup_101',
+            cipher: 'cipher_startup_101',
+            name: 'Startup Verified Shop',
+            region: 'ID'
+          }]
+        }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ code: 0, message: 'ok' }), { status: 200 });
+  });
+
+  const results = await platformConnectionService.verifyExistingConnections();
+  const tiktok = results.find(r => r.platform === 'TIKTOK');
+
+  assert.equal(refreshedCalled, true, 'Expired access token must trigger automatic refresh on startup');
+  assert.equal(tiktok?.connectionStatus, 'CONNECTED');
+
+  const decrypted = await platformConnectionRepository.getDecryptedTokens('TIKTOK');
+  assert.equal(decrypted.accessToken, 'refreshed_startup_token_101');
+
+  tikTokShopAuthProvider.resetFetchFn();
+  platformConfigService.clearOverrides();
+});
+
+test('22. Startup Connection Verification - Refresh Failure Transitions to REQUIRES_REAUTH', async () => {
+  platformConfigService.setConfigOverride('SHOPEE_PARTNER_ID', 'partner_9981');
+  platformConfigService.setConfigOverride('SHOPEE_PARTNER_KEY', 'partner_secret_key_shopee_88');
+
+  // Seed expired token (-10 seconds)
+  await platformConnectionRepository.updateTokens('SHOPEE', 'expired_sp_access', 'invalid_refresh_token', -10);
+
+  shopeeAuthProvider.setFetchFn(async () => {
+    return new Response(JSON.stringify({
+      error: 'error_auth',
+      message: 'Token has been revoked by shop admin'
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  });
+
+  const results = await platformConnectionService.verifyExistingConnections();
+  const shopee = results.find(r => r.platform === 'SHOPEE');
+
+  assert.equal(shopee?.connectionStatus, 'REQUIRES_REAUTH', 'Failed token refresh during startup verification must transition to REQUIRES_REAUTH');
+
+  const conn = await platformConnectionRepository.getByPlatform('SHOPEE');
+  assert.equal(conn?.status, 'REQUIRES_REAUTH');
+
+  shopeeAuthProvider.resetFetchFn();
+  platformConfigService.clearOverrides();
+});
+
+test('23. Missing Credentials - Throws CONFIGURATION_ERROR when client key or secret is missing', async () => {
+  platformConfigService.clearOverrides();
+  platformConfigService.setConfigOverride('TIKTOK_REDIRECT_URI', 'https://example.com/api/platforms/tiktok-shop/callback');
+
+  await assert.rejects(
+    async () => {
+      await tikTokShopAuthProvider.getAuthorizationUrl();
+    },
+    (err: any) => {
+      assert.ok(err.message.includes('CONFIGURATION_ERROR'));
+      assert.ok(err.message.includes('TIKTOK_CLIENT_KEY'));
+      return true;
+    }
+  );
+
+  platformConfigService.clearOverrides();
+});
+
+test('24. Exact Redirect URI - Rejects Arbitrary Redirect URI in Production and Invalid Formats', async () => {
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_KEY', 'app_key_123');
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_SECRET', 'app_sec_123');
+  platformConfigService.setConfigOverride('TIKTOK_REDIRECT_URI', 'https://example.com/api/platforms/tiktok-shop/callback');
+  platformConfigService.setConfigOverride('PLATFORM_ENV', 'PRODUCTION');
+
+  // Test A: Arbitrary user-supplied redirect_uri rejected in production
+  await assert.rejects(
+    async () => {
+      await tikTokShopAuthProvider.getAuthorizationUrl('state_test', 'https://attacker.com/malicious/callback');
+    },
+    (err: any) => {
+      assert.ok(err.message.includes('SECURITY_ERROR'));
+      return true;
+    }
+  );
+
+  // Test B: Invalid URL protocol or path rejected
+  const invalidProto = platformConfigService.validateRedirectUri('TIKTOK', 'ftp://example.com/callback');
+  assert.equal(invalidProto.valid, false);
+
+  const invalidPath = platformConfigService.validateRedirectUri('TIKTOK', 'https://example.com/api/some-other-path');
+  assert.equal(invalidPath.valid, false);
+
+  // Test C: Localhost rejected in production
+  const localhostProd = platformConfigService.validateRedirectUri('TIKTOK', 'https://localhost/api/platforms/tiktok-shop/callback');
+  assert.equal(localhostProd.valid, false);
+
+  platformConfigService.clearOverrides();
+});
+
+test('25. Token Exchange Failure - Handles TikTok API errors and Rate Limits Gracefully', async () => {
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_KEY', 'app_key_123');
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_SECRET', 'app_sec_123');
+
+  // Scenario A: 429 Rate Limit
+  tikTokShopAuthProvider.setFetchFn(async () => {
+    return new Response(JSON.stringify({ code: 42901, message: 'Too many requests' }), { status: 429 });
+  });
+
+  const state1 = oAuthStateService.generateState('TIKTOK');
+  const rateLimitRes = await tikTokShopAuthProvider.handleCallback('code_1', state1);
+  assert.equal(rateLimitRes.success, false);
+  assert.ok(rateLimitRes.message?.includes('TIKTOK_RATE_LIMITED'));
+
+  // Scenario B: API Error response code
+  tikTokShopAuthProvider.setFetchFn(async () => {
+    return new Response(JSON.stringify({ code: 10001, message: 'Invalid authorization code' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  });
+
+  const state2 = oAuthStateService.generateState('TIKTOK');
+  const errorRes = await tikTokShopAuthProvider.handleCallback('invalid_code_2', state2);
+  assert.equal(errorRes.success, false);
+  assert.ok(errorRes.message?.includes('Invalid authorization code'));
+
+  tikTokShopAuthProvider.resetFetchFn();
+  platformConfigService.clearOverrides();
+});
+
+test('26. Missing Scopes - Degrades Connection when Basic Seller Scopes are Absent', async () => {
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_KEY', 'app_key_123');
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_SECRET', 'app_sec_123');
+
+  tikTokShopAuthProvider.setFetchFn(async (url: string) => {
+    if (url.includes('token/get')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        message: 'success',
+        data: {
+          access_token: 'token_no_scopes',
+          refresh_token: 'refresh_no_scopes',
+          access_token_expire_in: 86400,
+          open_id: 'seller_restricted_scope',
+          seller_name: 'Scope Restricted Store',
+          scope: ['product.read'] // Missing seller.shop.read / seller.info.read
+        }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/authorization/202309/shops')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        message: 'success',
+        data: {
+          shops: [{ id: 'shop_restricted_01', name: 'Scope Restricted Store', region: 'ID' }]
+        }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ code: 0, message: 'ok' }), { status: 200 });
+  });
+
+  const state = oAuthStateService.generateState('TIKTOK');
+  const res = await tikTokShopAuthProvider.handleCallback('code_restricted', state);
+
+  // Must mark connection degraded because basic seller scopes are missing
+  assert.equal(res.success, false);
+  assert.ok(res.message?.includes('Missing required seller scopes'));
+
+  const conn = await platformConnectionRepository.getByPlatform('TIKTOK');
+  assert.equal(conn?.status, 'DEGRADED');
+
+  tikTokShopAuthProvider.resetFetchFn();
+  platformConfigService.clearOverrides();
+});
+
+test('27. Authorized Shop Lookup Failure - Degrades Connection when No Active Shop Returned', async () => {
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_KEY', 'app_key_123');
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_SECRET', 'app_sec_123');
+
+  tikTokShopAuthProvider.setFetchFn(async (url: string) => {
+    if (url.includes('token/get')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        message: 'success',
+        data: {
+          access_token: 'valid_token_empty_shops',
+          refresh_token: 'valid_refresh_empty_shops',
+          access_token_expire_in: 86400,
+          open_id: 'seller_no_shop',
+          seller_name: 'Seller Without Shop',
+          scope: ['seller.shop.read', 'product.read']
+        }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/authorization/202309/shops')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        message: 'success',
+        data: {
+          shops: [] // Empty shops array returned by TikTok
+        }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ code: 0, message: 'ok' }), { status: 200 });
+  });
+
+  const state = oAuthStateService.generateState('TIKTOK');
+  const res = await tikTokShopAuthProvider.handleCallback('code_empty_shop', state);
+
+  assert.equal(res.success, false);
+  assert.ok(res.message?.includes('NO_AUTHORIZED_SHOPS'));
+
+  const conn = await platformConnectionRepository.getByPlatform('TIKTOK');
+  assert.equal(conn?.status, 'DEGRADED');
+
+  tikTokShopAuthProvider.resetFetchFn();
+  platformConfigService.clearOverrides();
+});
+
+test('28. End-to-End Real Shop Resolution & Verification - Persists Real Shop Cipher and Identifiers', async () => {
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_KEY', 'partner_prod_key');
+  platformConfigService.setConfigOverride('TIKTOK_CLIENT_SECRET', 'partner_prod_secret');
+  platformConfigService.setConfigOverride('TIKTOK_REDIRECT_URI', 'https://example.com/api/platforms/tiktok-shop/callback');
+
+  tikTokShopAuthProvider.setFetchFn(async (url: string) => {
+    if (url.includes('token/get')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        message: 'success',
+        data: {
+          access_token: 'e2e_real_access_token',
+          refresh_token: 'e2e_real_refresh_token',
+          access_token_expire_in: 86400,
+          open_id: 'e2e_seller_open_id_99',
+          seller_name: 'PT Sari Glow E2E',
+          scope: ['seller.shop.read', 'product.read', 'product.write', 'order.read']
+        }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url.includes('/authorization/202309/shops')) {
+      return new Response(JSON.stringify({
+        code: 0,
+        message: 'success',
+        data: {
+          shops: [{
+            id: '74948291039881',
+            cipher: 'CP_ID_E2E_CIPHER_VALUE',
+            name: 'PT Sari Glow E2E Official Shop',
+            region: 'ID'
+          }]
+        }
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ code: 0, message: 'ok' }), { status: 200 });
+  });
+
+  const state = oAuthStateService.generateState('TIKTOK');
+  const authRes = await tikTokShopAuthProvider.handleCallback('e2e_real_code', state);
+
+  assert.equal(authRes.success, true);
+  assert.equal(authRes.shopId, '74948291039881');
+  assert.ok(authRes.message?.includes('74948291039881'));
+
+  // Verify connection repository record
+  const conn = await platformConnectionRepository.getByPlatform('TIKTOK');
+  assert.equal(conn?.status, 'CONNECTED');
+  assert.equal(conn?.external_shop_id, '74948291039881');
+  assert.equal(conn?.shop_cipher, 'CP_ID_E2E_CIPHER_VALUE');
+  assert.equal(conn?.display_name, 'PT Sari Glow E2E Official Shop');
+
+  // Verify capabilities
+  const caps = tikTokShopAuthProvider.getCapabilities(conn?.scopes || []);
+  assert.equal(caps.PRODUCT_READ, 'SUPPORTED');
+  assert.equal(caps.PRODUCT_WRITE, 'SUPPORTED');
+  assert.equal(caps.ORDER_READ, 'SUPPORTED');
+  // Non-approved capabilities strictly marked REQUIRES_APPROVAL
+  assert.equal(caps.LIVE_READ, 'REQUIRES_APPROVAL');
+  assert.equal(caps.CHAT_WRITE, 'REQUIRES_APPROVAL');
+
+  tikTokShopAuthProvider.resetFetchFn();
+  platformConfigService.clearOverrides();
 });

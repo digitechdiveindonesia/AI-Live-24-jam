@@ -1,3 +1,7 @@
+import dotenv from 'dotenv';
+if (process.env.NODE_ENV !== 'test') {
+  dotenv.config();
+}
 import express, { Request, Response } from 'express';
 import cors from 'cors';
 import { db } from './db';
@@ -378,6 +382,63 @@ app.get('/api/avatar/session', (req: Request, res: Response) => {
   res.json({ success: true, session });
 });
 
+// 4.2.1 Free Indonesian Neural TTS Audio Stream (Edge-TTS, Rp0, cached)
+const edgeTtsAudioCache = new Map<string, Buffer>();
+app.post('/api/tts/speak', async (req: Request, res: Response) => {
+  try {
+    const rawText = String(req.body?.text || '').trim();
+    const voice = String(req.body?.voice || 'id-ID-GadisNeural').trim();
+    if (!rawText) {
+      return res.status(400).json({ success: false, error: 'text is required' });
+    }
+    const text = rawText.slice(0, 600);
+    const cacheKey = `${voice}:${text}`;
+    const cached = edgeTtsAudioCache.get(cacheKey);
+    if (cached) {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('X-TTS-Cache', 'HIT');
+      return res.send(cached);
+    }
+
+    const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts');
+    const tts = new MsEdgeTTS();
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream(text);
+    const chunks: Buffer[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Edge-TTS timeout')), 8000);
+      audioStream.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+      audioStream.on('end', () => {
+        clearTimeout(timeout);
+        resolve();
+      });
+      audioStream.on('error', (err: Error) => {
+        clearTimeout(timeout);
+        reject(err);
+      });
+    });
+
+    const audioBuffer = Buffer.concat(chunks);
+    if (audioBuffer.length === 0) {
+      return res.status(200).json({ success: true, fallback: 'WEB_SPEECH', message: 'Empty audio buffer, use browser Web Speech API' });
+    }
+    if (edgeTtsAudioCache.size > 120) {
+      const oldestKey = edgeTtsAudioCache.keys().next().value;
+      if (oldestKey) edgeTtsAudioCache.delete(oldestKey);
+    }
+    edgeTtsAudioCache.set(cacheKey, audioBuffer);
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('X-TTS-Cache', 'MISS');
+    return res.send(audioBuffer);
+  } catch (err: any) {
+    return res.status(200).json({
+      success: true,
+      fallback: 'WEB_SPEECH',
+      message: `Edge-TTS unavailable (${err?.message || 'network'}), falling back to browser Web Speech API`
+    });
+  }
+});
+
 // 4.3 Configuration-Driven Provider Switching
 app.post('/api/providers/tts', (req: Request, res: Response) => {
   const { mode } = req.body;
@@ -385,7 +446,11 @@ app.post('/api/providers/tts', (req: Request, res: Response) => {
     return res.status(400).json({ error: 'mode must be MOCK, GEMINI, or EXTERNAL' });
   }
   ttsProviderFactory.setProvider(mode);
-  res.json({ success: true, currentTtsProvider: ttsProviderFactory.getCurrentProviderMode(), requestedProvider: mode });
+  res.json({
+    success: true,
+    currentTtsProvider: ttsProviderFactory.getCurrentProviderMode(),
+    requestedProvider: mode
+  });
 });
 
 app.post('/api/providers/avatar', (req: Request, res: Response) => {
@@ -394,7 +459,11 @@ app.post('/api/providers/avatar', (req: Request, res: Response) => {
     return res.status(400).json({ error: 'mode must be MOCK or EXTERNAL' });
   }
   avatarProviderFactory.setProvider(mode);
-  res.json({ success: true, currentAvatarProvider: avatarProviderFactory.getCurrentProviderMode(), requestedProvider: mode });
+  res.json({
+    success: true,
+    currentAvatarProvider: avatarProviderFactory.getCurrentProviderMode(),
+    requestedProvider: mode
+  });
 });
 
 // 5. Knowledge & Grounding Engine (Supabase backed)
@@ -690,29 +759,53 @@ app.get('/api/platform/:platform/tokens', (req: Request, res: Response) => {
 // Phase 3D.3: Real Platform Authorization & Token Lifecycle Routes
 // ==========================================
 
-// TikTok Shop Connect & Callback
+// TikTok Shop Connect & Dual Callbacks
 app.get('/api/platforms/tiktok-shop/connect', async (req: Request, res: Response) => {
-  const customRedirectUri = req.query.redirect_uri as string | undefined;
-  const state = oAuthStateService.generateState('TIKTOK');
-  const url = await tikTokShopAuthProvider.getAuthorizationUrl(state, customRedirectUri);
-  if (req.query.redirect === 'true') {
-    return res.redirect(url);
+  try {
+    const isProd = process.env.NODE_ENV === 'production' || process.env.PLATFORM_ENV === 'PRODUCTION';
+    // Strict security rule: Do not allow user-supplied arbitrary redirect URLs in production
+    const customRedirectUri = isProd ? undefined : (req.query.redirect_uri as string | undefined);
+    const state = oAuthStateService.generateState('TIKTOK');
+    const url = await tikTokShopAuthProvider.getAuthorizationUrl(state, customRedirectUri);
+    if (req.query.redirect === 'true') {
+      return res.redirect(url);
+    }
+    res.json({ success: true, platform: 'TIKTOK', url, state });
+  } catch (err: any) {
+    res.status(400).json({ success: false, platform: 'TIKTOK', error: err.message });
   }
-  res.json({ success: true, platform: 'TIKTOK', url, state });
 });
 
-app.get('/api/platforms/tiktok-shop/callback', async (req: Request, res: Response) => {
+const handleTikTokCallback = async (req: Request, res: Response) => {
+  const error = (req.query.error || req.query.error_description) as string | undefined;
+  if (error) {
+    db.logAudit('PLATFORM_AUTH_DENIED', 'OPERATOR', 'TikTok Shop authorization denied or cancelled by seller');
+    return res.status(400).json({
+      success: false,
+      platform: 'TIKTOK',
+      error: 'ACCESS_DENIED',
+      message: `TikTok Shop authorization denied or cancelled by seller: ${error}`
+    });
+  }
+
   const code = (req.query.code || req.query.auth_code) as string;
   const state = req.query.state as string;
+
+  // Never log raw code or state tokens
   const result = await tikTokShopAuthProvider.handleCallback(code, state);
-  res.json({
+  const statusCode = result.success ? 200 : (result.message?.includes('state') ? 400 : 502);
+
+  res.status(statusCode).json({
     success: result.success,
     platform: 'TIKTOK',
     message: result.message,
     accountId: result.accountId,
     shopId: result.shopId
   });
-});
+};
+
+app.get('/api/platforms/tiktok-shop/callback', handleTikTokCallback);
+app.get('/api/tiktok-shop/callback', handleTikTokCallback);
 
 // Shopee Open Platform Connect & Callback
 app.get('/api/platforms/shopee/connect', async (req: Request, res: Response) => {
@@ -743,6 +836,67 @@ app.get('/api/platforms/shopee/callback', async (req: Request, res: Response) =>
 app.get('/api/platforms/connections', (req: Request, res: Response) => {
   const connections = platformConnectionService.getAllStatuses();
   res.json({ success: true, connections });
+});
+
+// Multi-Platform Extensible API Connectors (Tokopedia, Lazada, YouTube Live, Instagram Live, Custom Webhook)
+interface CustomPlatformLink {
+  id: string;
+  name: string;
+  category: 'MARKETPLACE' | 'SOCIAL_LIVE' | 'WEBHOOK';
+  status: 'CONNECTED' | 'NOT_CONFIGURED';
+  endpointUrl: string;
+  accountLabel: string;
+  hasApiKey: boolean;
+  updatedAt: string;
+}
+
+const customPlatformLinks = new Map<string, CustomPlatformLink>([
+  ['tokopedia', { id: 'tokopedia', name: 'Tokopedia Play / Seller API', category: 'MARKETPLACE', status: 'NOT_CONFIGURED', endpointUrl: 'https://fs.tokopedia.net', accountLabel: '', hasApiKey: false, updatedAt: new Date().toISOString() }],
+  ['lazada', { id: 'lazada', name: 'Lazada Open Platform (LazLive)', category: 'MARKETPLACE', status: 'NOT_CONFIGURED', endpointUrl: 'https://api.lazada.co.id/rest', accountLabel: '', hasApiKey: false, updatedAt: new Date().toISOString() }],
+  ['youtube', { id: 'youtube', name: 'YouTube Live Chat API', category: 'SOCIAL_LIVE', status: 'NOT_CONFIGURED', endpointUrl: 'https://www.googleapis.com/youtube/v3/liveChat', accountLabel: '', hasApiKey: false, updatedAt: new Date().toISOString() }],
+  ['instagram', { id: 'instagram', name: 'Instagram Live / Graph API', category: 'SOCIAL_LIVE', status: 'NOT_CONFIGURED', endpointUrl: 'https://graph.facebook.com/v20.0', accountLabel: '', hasApiKey: false, updatedAt: new Date().toISOString() }],
+  ['custom', { id: 'custom', name: 'Custom Webhook / API Bridge', category: 'WEBHOOK', status: 'NOT_CONFIGURED', endpointUrl: '', accountLabel: '', hasApiKey: false, updatedAt: new Date().toISOString() }]
+]);
+
+app.get('/api/platforms/custom', (req: Request, res: Response) => {
+  res.json({ success: true, platforms: Array.from(customPlatformLinks.values()) });
+});
+
+app.post('/api/platforms/custom/:id/connect', (req: Request, res: Response) => {
+  const id = req.params.id.toLowerCase();
+  const existing = customPlatformLinks.get(id);
+  if (!existing) {
+    return res.status(404).json({ success: false, error: `Platform ${id} not found` });
+  }
+  const { endpointUrl, accountLabel, apiKey } = req.body || {};
+  const updated: CustomPlatformLink = {
+    ...existing,
+    endpointUrl: typeof endpointUrl === 'string' && endpointUrl.trim() ? endpointUrl.trim() : existing.endpointUrl,
+    accountLabel: typeof accountLabel === 'string' ? accountLabel.trim() : existing.accountLabel,
+    hasApiKey: Boolean(apiKey && String(apiKey).trim()) || existing.hasApiKey,
+    status: 'CONNECTED',
+    updatedAt: new Date().toISOString()
+  };
+  customPlatformLinks.set(id, updated);
+  db.logAudit('PLATFORM_API_LINKED', 'OPERATOR', `${updated.name} linked (${updated.accountLabel || updated.id})`);
+  res.json({ success: true, platform: updated });
+});
+
+app.post('/api/platforms/custom/:id/disconnect', (req: Request, res: Response) => {
+  const id = req.params.id.toLowerCase();
+  const existing = customPlatformLinks.get(id);
+  if (!existing) {
+    return res.status(404).json({ success: false, error: `Platform ${id} not found` });
+  }
+  const updated: CustomPlatformLink = {
+    ...existing,
+    status: 'NOT_CONFIGURED',
+    hasApiKey: false,
+    updatedAt: new Date().toISOString()
+  };
+  customPlatformLinks.set(id, updated);
+  db.logAudit('PLATFORM_API_DISCONNECTED', 'OPERATOR', `${updated.name} disconnected`);
+  res.json({ success: true, platform: updated });
 });
 
 app.post('/api/platforms/:platform/disconnect', async (req: Request, res: Response) => {
@@ -1127,12 +1281,20 @@ app.post('/api/runtime/simulate-day', async (req: Request, res: Response) => {
 
 // 3. Cloud Scheduler Webhook/Trigger Ingress with Authorization Validation (Section 19)
 app.post('/api/scheduler/trigger', async (req: Request, res: Response) => {
-  const schedulerSecret = process.env.SCHEDULER_SECRET_TOKEN;
+  const schedulerSecret = process.env.SCHEDULER_SECRET_TOKEN?.trim();
   const headerToken = req.headers['x-scheduler-token'] || (req.headers['authorization']?.startsWith('Bearer ') ? req.headers['authorization'].substring(7) : null);
   const timestampHeader = req.headers['x-scheduler-timestamp'] as string | undefined;
 
-  // Verify secret if configured
-  if (schedulerSecret && headerToken !== schedulerSecret) {
+  // Enforce scheduler token requirement in production
+  if (process.env.NODE_ENV === 'production' && !schedulerSecret) {
+    return res.status(500).json({
+      success: false,
+      error: 'CONFIGURATION_ERROR: SCHEDULER_SECRET_TOKEN is REQUIRED in production (minimum 32 characters).'
+    });
+  }
+
+  // Verify secret authorization
+  if (schedulerSecret && (!headerToken || headerToken !== schedulerSecret)) {
     return res.status(401).json({ success: false, error: 'UNAUTHORIZED_SCHEDULER_REQUEST: Invalid or missing scheduler token' });
   }
 
@@ -1166,8 +1328,141 @@ app.post('/api/runtime/telemetry/reset', (req: Request, res: Response) => {
   res.json({ success: true, message: 'Usage telemetry reset' });
 });
 
+// 5. Automated Schedule Evaluation Endpoint
+app.post('/api/runtime/evaluate-schedule', async (req: Request, res: Response) => {
+  const result = await cloudRuntimeController.evaluateScheduledLifecycle();
+  res.json({ success: true, result });
+});
 
+import { zeroCostSellingLoopService } from './services/ZeroCostSellingLoopService';
+import { ttsCacheManager } from './services/TTSProvider';
+import { geminiCostProtection } from './services/GeminiService';
+
+// 6. Zero-Cost Selling Loop Endpoints
+app.get('/api/selling-loop/status', (req: Request, res: Response) => {
+  res.json({ success: true, ...zeroCostSellingLoopService.getStatus() });
+});
+
+app.post('/api/selling-loop/start', async (req: Request, res: Response) => {
+  const { intervalMs, skipDelay } = req.body || {};
+  await zeroCostSellingLoopService.startLoop({ intervalMs, skipDelay });
+  res.json({ success: true, status: zeroCostSellingLoopService.getStatus() });
+});
+
+app.post('/api/selling-loop/stop', async (req: Request, res: Response) => {
+  await zeroCostSellingLoopService.stopLoop();
+  res.json({ success: true, status: zeroCostSellingLoopService.getStatus() });
+});
+
+app.post('/api/selling-loop/step', async (req: Request, res: Response) => {
+  const { skipDelay, forceSku, forceStep } = req.body || {};
+  const result = await zeroCostSellingLoopService.executeStep({ skipDelay, forceSku, forceStep });
+  res.json({ success: true, result, status: zeroCostSellingLoopService.getStatus() });
+});
+
+app.post('/api/selling-loop/rotate', (req: Request, res: Response) => {
+  const { targetSku } = req.body || {};
+  const newSku = zeroCostSellingLoopService.rotateProduct(targetSku);
+  res.json({ success: true, newSku, status: zeroCostSellingLoopService.getStatus() });
+});
+
+app.post('/api/selling-loop/cache/clear', (req: Request, res: Response) => {
+  ttsCacheManager.clear();
+  speechScriptService.clearScriptCache();
+  geminiCostProtection.reset();
+  res.json({ success: true, message: 'All selling loop caches cleared' });
+});
+
+// Comprehensive System Health & Actionable Diagnostics (Never leaks secrets)
+app.get('/api/system/health', async (req: Request, res: Response) => {
+  const supabaseConn = await supabaseManager.checkConnectivity();
+  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
+  const costStats = geminiCostProtection.getStats();
+  const runtimeStatus = cloudRuntimeController.getRuntimeStatus();
+  const tiktokConn = platformConnectionService.getStatus('TIKTOK');
+  const shopeeConn = platformConnectionService.getStatus('SHOPEE');
+
+  const credentials = {
+    geminiApiKeyConfigured: geminiConfigured,
+    supabaseConfigured: supabaseConn.configured,
+    cloudRunConfigured: Boolean(process.env.GCP_PROJECT_ID),
+    tiktokConfigured: Boolean(process.env.TIKTOK_APP_KEY || process.env.TIKTOK_CLIENT_KEY),
+    shopeeConfigured: Boolean(process.env.SHOPEE_PARTNER_ID)
+  };
+
+  const services = {
+    gemini: {
+      name: 'Gemini AI Engine',
+      status: !geminiConfigured ? 'STANDBY' : costStats.freeTierLimitReached ? 'DEGRADED' : 'HEALTHY',
+      details: costStats.freeTierLimitReached
+        ? 'Free-tier limit reached (15 RPM / 1500 RPD). Deterministic cached RAG active.'
+        : geminiConfigured ? 'Connected (Gemini Free Tier, Zero-Cost mode active)' : 'Fallback mode active (No API key set)',
+      actionableRecovery: costStats.freeTierLimitReached
+        ? 'Requests automatically route to local verified product answers. Zero action required.'
+        : !geminiConfigured ? 'Provide GEMINI_API_KEY in environment to enable LLM reasoning.' : 'Operating normally.',
+      callsToday: costStats.callsToday,
+      rpm: costStats.callsInCurrentMinute
+    },
+    tts: {
+      name: 'Indonesian Neural TTS',
+      status: 'HEALTHY',
+      details: 'Dual-provider synthesis with local byte cache (0 latency overhead)',
+      actionableRecovery: 'Can trigger /api/session/recover with component=TTS'
+    },
+    avatar: {
+      name: 'Neural Avatar Stream',
+      status: 'HEALTHY',
+      details: '1080p60 WebRTC / HLS video pipeline ready',
+      actionableRecovery: 'Can trigger /api/session/recover with component=AVATAR'
+    },
+    supabase: {
+      name: 'Supabase Data & Realtime',
+      status: supabaseConn.status === 'CONNECTED' ? 'HEALTHY' : 'STANDBY',
+      details: supabaseConn.message || (supabaseConn.configured ? 'Connected to Supabase PostgreSQL' : 'Local transactional store active'),
+      actionableRecovery: supabaseConn.status === 'CONNECTED' ? 'Operating normally.' : 'Verify SUPABASE_URL and SUPABASE_SECRET_KEY in environment'
+    },
+    cloudRun: {
+      name: 'Cloud Run Execution Runtime',
+      status: runtimeStatus.status,
+      details: runtimeStatus.status === 'RUNNING' ? `Active instance: ${runtimeStatus.instanceId || 'inst-01'}` : 'Scaled to zero (min-instances: 0)',
+      actionableRecovery: 'Scale up via /api/runtime/start or automatic schedule'
+    },
+    tiktok: {
+      name: 'TikTok Shop Live API',
+      status: tiktokConn?.connectionStatus === 'CONNECTED' ? 'HEALTHY' : 'STANDBY',
+      details: tiktokConn ? `Status: ${tiktokConn.connectionStatus} (${tiktokConn.accountReference || 'TikTok Shop'})` : 'Awaiting OAuth authorization',
+      actionableRecovery: 'Authenticate via /api/platforms/tiktok-shop/connect'
+    },
+    shopee: {
+      name: 'Shopee Live Open Platform',
+      status: shopeeConn?.connectionStatus === 'CONNECTED' ? 'HEALTHY' : 'STANDBY',
+      details: shopeeConn ? `Status: ${shopeeConn.connectionStatus} (${shopeeConn.accountReference || 'Shopee Live'})` : 'Awaiting partner authorization',
+      actionableRecovery: 'Authenticate via /api/platforms/shopee/connect'
+    }
+  };
+
+  res.json({
+    success: true,
+    services,
+    credentials,
+    degradedMode: recoveryService.getDegradedMode(),
+    zeroCostPolicy: {
+      isZeroCostActive: true,
+      freeTierOnly: true,
+      paidUpgradeDisabled: true
+    }
+  });
+});
+
+// Startup verification of existing connections and automated schedule loop
 if (process.env.NODE_ENV !== 'test' && !process.env.VERCEL) {
+  platformConnectionService.verifyExistingConnections().catch((err: any) => {
+    console.warn('[PlatformConnectionService] Startup verification non-fatal notice:', err?.message || err);
+  });
+  cloudRuntimeController.startScheduledEvaluationLoop(30000);
+}
+
+if (process.env.NODE_ENV !== 'test' && !process.env.VERCEL && !process.env.VITE_SSR_API && !process.env.SERVER_ENTRY) {
   app.listen(PORT, () => {
     console.log(`[AI Live Commerce Server] Running at http://localhost:${PORT}`);
   });

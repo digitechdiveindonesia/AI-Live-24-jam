@@ -62,6 +62,85 @@ export interface TTSProvider {
   getStatus(): TTSStatus;
 }
 
+export interface CachedTTSItem {
+  audioId: string;
+  duration: number;
+  audioUrl: string;
+  format: string;
+  sampleRate: number;
+  textHash: string;
+  cachedAt: string;
+  hitCount: number;
+}
+
+/**
+ * Server-Side In-Memory & Persistent TTS Audio Cache.
+ * Ensures synthesized product pitch blocks and recurring safe answers are generated ONCE,
+ * eliminating audio latency and repetitive cloud TTS cost.
+ */
+export class TTSCacheManager {
+  private static instance: TTSCacheManager;
+  private cache: Map<string, CachedTTSItem> = new Map();
+  private hits: number = 0;
+  private misses: number = 0;
+
+  public static getInstance(): TTSCacheManager {
+    if (!TTSCacheManager.instance) {
+      TTSCacheManager.instance = new TTSCacheManager();
+    }
+    return TTSCacheManager.instance;
+  }
+
+  public getHash(text: string, voiceId: string = ''): string {
+    const normalized = text.trim().toLowerCase().replace(/\s+/g, ' ');
+    return `${voiceId}:${normalized}`;
+  }
+
+  public get(text: string, voiceId?: string): CachedTTSItem | undefined {
+    const key = this.getHash(text, voiceId);
+    const item = this.cache.get(key);
+    if (item) {
+      this.hits++;
+      item.hitCount++;
+      return item;
+    }
+    this.misses++;
+    return undefined;
+  }
+
+  public set(text: string, result: TTSResult, voiceId?: string): void {
+    const key = this.getHash(text, voiceId);
+    this.cache.set(key, {
+      audioId: result.audioId,
+      duration: result.duration,
+      audioUrl: result.audioUrl || `/api/audio/${result.audioId}.mp3`,
+      format: result.format,
+      sampleRate: result.sampleRate,
+      textHash: key,
+      cachedAt: new Date().toISOString(),
+      hitCount: 0
+    });
+  }
+
+  public getStats() {
+    const totalRequests = this.hits + this.misses;
+    return {
+      totalCached: this.cache.size,
+      hits: this.hits,
+      misses: this.misses,
+      hitRate: totalRequests > 0 ? +(this.hits / totalRequests).toFixed(3) : 0
+    };
+  }
+
+  public clear(): void {
+    this.cache.clear();
+    this.hits = 0;
+    this.misses = 0;
+  }
+}
+
+export const ttsCacheManager = TTSCacheManager.getInstance();
+
 /**
  * MockTTSProvider:
  * Production-ready mock implementation for local testing and container streaming.
@@ -82,6 +161,42 @@ export class MockTTSProvider implements TTSProvider {
   }
 
   public async synthesize(text: string, options?: TTSOptions): Promise<TTSResult> {
+    const voiceId = options?.voiceId || DEFAULT_TTS_CONFIG.voiceId;
+
+    // 1. Check TTS Audio Cache first
+    const cached = ttsCacheManager.get(text, voiceId);
+    if (cached) {
+      this.activeAudioId = cached.audioId;
+      this.currentStatus = 'READY';
+
+      eventService.emit('TTS_CACHE_HIT', {
+        audioId: cached.audioId,
+        provider: this.providerName,
+        hitCount: cached.hitCount,
+        durationMs: cached.duration,
+        timestamp: new Date().toISOString()
+      });
+
+      return {
+        audioId: cached.audioId,
+        duration: cached.duration,
+        status: 'READY',
+        audioUrl: cached.audioUrl,
+        format: cached.format,
+        sampleRate: cached.sampleRate,
+        metadata: {
+          provider: this.providerName,
+          voiceId,
+          textLength: text.length,
+          generatedAt: cached.cachedAt,
+          latencyMs: 0,
+          isFromCache: true,
+          hitCount: cached.hitCount,
+          isSimulated: true
+        }
+      };
+    }
+
     const startTime = Date.now();
     const audioId = `mock-audio-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     this.activeAudioId = audioId;
@@ -91,7 +206,7 @@ export class MockTTSProvider implements TTSProvider {
       audioId,
       provider: this.providerName,
       textLength: text.length,
-      voiceId: options?.voiceId || DEFAULT_TTS_CONFIG.voiceId,
+      voiceId,
       timestamp: new Date().toISOString()
     });
 
@@ -124,13 +239,18 @@ export class MockTTSProvider implements TTSProvider {
       sampleRate: 24000,
       metadata: {
         provider: this.providerName,
-        voiceId: options?.voiceId || DEFAULT_TTS_CONFIG.voiceId,
+        voiceId,
         textLength: text.length,
         generatedAt: new Date().toISOString(),
         latencyMs: latency,
+        isFromCache: false,
+        hitCount: 0,
         isSimulated: true
       }
     };
+
+    // Store in TTS Cache for instantaneous zero-cost replay
+    ttsCacheManager.set(text, result, voiceId);
 
     return result;
   }
@@ -373,7 +493,12 @@ export class TTSProviderFactory {
   public setProvider(mode: 'MOCK' | 'GEMINI' | 'EXTERNAL'): void {
     if (process.env.FREE_ONLY_MODE !== 'false' && mode !== 'MOCK') {
       this.currentMode = 'MOCK';
-      eventService.emit('TTS_PROVIDER_SWITCHED', { mode: 'MOCK', blockedRequestedMode: mode, reason: 'FREE_ONLY_MODE', timestamp: new Date().toISOString() });
+      eventService.emit('TTS_PROVIDER_SWITCHED', {
+        mode: 'MOCK',
+        blockedRequestedMode: mode,
+        reason: 'FREE_ONLY_MODE',
+        timestamp: new Date().toISOString()
+      });
       return;
     }
     this.currentMode = mode;

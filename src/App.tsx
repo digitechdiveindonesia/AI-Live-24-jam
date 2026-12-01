@@ -11,23 +11,27 @@ import { KnowledgePage } from './pages/KnowledgePage';
 import { PlatformPage } from './pages/PlatformPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { SystemPage } from './pages/SystemPage';
+import { BroadcastStagePage } from './pages/BroadcastStagePage';
 import { BroadcastSession, ProductItem, LiveChatMessage } from './types';
 
-// Bootstrap development fallback data used only until initial API load resolves
+// Bootstrap session baseline reset for REAL TEST MODE (zero baseline metrics)
 const BOOTSTRAP_SESSION: BroadcastSession = {
-  id: 'LIVE-001',
-  title: 'AI Live Commerce',
+  id: 'LIVE-REAL-TEST-001',
+  title: 'Sari Glow Live Broadcast (REAL TEST MODE)',
   runtime: '00:00:00',
   viewers: 0,
   gmv: 'Rp0',
   orders: 0,
   isLive: false,
-  isAiHostOn: false,
+  isAiHostOn: true,
   isMuted: false,
   isPaused: false,
   isMicTakeover: false,
   activeState: 'IDLE',
-  liveTranscript: 'Belum ada live session aktif.'
+  liveTranscript: 'Sistem siap dalam REAL TEST MODE. Menunggu broadcast dimulai...',
+  chatActivityPerMin: 0,
+  aiHandledRate: 0,
+  isRealTestMode: true
 };
 
 const BOOTSTRAP_PRODUCTS: ProductItem[] = [
@@ -58,6 +62,7 @@ export const App: React.FC = () => {
   const [chatMessages, setChatMessages] = useState<LiveChatMessage[]>([]);
   const [scriptBlocks, setScriptBlocks] = useState<any[]>([]);
   const [recentEvents, setRecentEvents] = useState<any[]>([]);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // 1. Fetch Real Backend Data on Mount
   useEffect(() => {
@@ -81,7 +86,7 @@ export const App: React.FC = () => {
             isOnAir: idx === 0,
             variants: (p.variants || []).map((v: any) => ({ name: v.variant_name || v.name, stock: v.stock })),
             bpomNumber: p.bpomNumber || '',
-            imageUrl: 'https://images.unsplash.com/photo-1620916566398-39f1143ab7be?w=500&auto=format&fit=crop&q=60',
+            imageUrl: p.imageUrl || 'https://images.unsplash.com/photo-1620916566398-39f1143ab7be?w=500&auto=format&fit=crop&q=60',
             syncStatus: 'SYNCED'
           }));
           setProducts(mapped);
@@ -104,7 +109,10 @@ export const App: React.FC = () => {
             isAiHostOn: s.is_ai_host_on ?? prev.isAiHostOn,
             isPaused: s.is_paused ?? prev.isPaused,
             isMicTakeover: s.is_mic_takeover ?? prev.isMicTakeover,
-            activeState: s.current_host_state || prev.activeState
+            activeState: s.current_host_state || prev.activeState,
+            viewers: s.viewers !== undefined ? s.viewers : prev.viewers,
+            orders: s.orders !== undefined ? s.orders : prev.orders,
+            gmv: s.gmv !== undefined ? s.gmv : prev.gmv
           }));
         }
       })
@@ -117,22 +125,27 @@ export const App: React.FC = () => {
         if (data.success && data.conversations) {
           const msgs: LiveChatMessage[] = [];
           data.conversations.forEach((conv: any) => {
-            (conv.recentMessages || []).forEach((m: any) => {
+            const recent = conv.recentMessages || [];
+            for (let i = 0; i < recent.length; i++) {
+              const m = recent[i];
+              if (m.role === 'AI') continue;
+              const nextMsg = recent[i + 1];
+              const pairedAi = nextMsg && nextMsg.role === 'AI' ? nextMsg : undefined;
               msgs.push({
-                id: m.message_id || `msg-${Date.now()}`,
+                id: m.message_id || `msg-${conv.conversation_id}-${i}`,
                 author: conv.customer_name || 'Viewer',
                 handle: conv.handle || '@viewer',
                 platform: conv.platform || 'TikTok',
                 text: m.content || '',
                 time: 'Baru saja',
-                intent: m.metadata?.intent || 'GENERAL_QUESTION',
+                intent: m.metadata?.intent || pairedAi?.metadata?.intent || 'GENERAL_QUESTION',
                 intentConfidence: 0.95,
-                verifiedSku: m.metadata?.productId || 'SKU-001',
-                guardrailStatus: m.metadata?.guardrailStatus || 'APPROVED',
-                aiReply: m.role === 'AI' ? m.content : undefined,
-                latencyMs: m.metadata?.latencyMs || 350
+                verifiedSku: m.metadata?.productId || pairedAi?.metadata?.productId || 'SKU-001',
+                guardrailStatus: pairedAi?.metadata?.guardrailStatus || m.metadata?.guardrailStatus || 'APPROVED',
+                aiReply: pairedAi?.content,
+                latencyMs: pairedAi?.metadata?.latencyMs || m.metadata?.latencyMs || 350
               });
-            });
+            }
           });
           if (msgs.length > 0) setChatMessages(msgs);
         }
@@ -157,21 +170,98 @@ export const App: React.FC = () => {
       .catch(err => console.warn('[App] Could not load scripts:', err));
 
     // E. Fetch Events
-    fetch('/api/events')
-      .then(res => res.json())
-      .then(data => {
-        if (data.auditLogs) {
-          const evts = data.auditLogs.map((log: any) => ({
-            id: log.id,
-            time: new Date(log.timestamp).toLocaleTimeString('id-ID'),
-            text: `${log.action}: ${log.target}`,
-            type: log.operator === 'SYSTEM' ? 'SYSTEM' : 'AI'
-          }));
-          setRecentEvents(evts);
-        }
-      })
-      .catch(err => console.warn('[App] Could not load events:', err));
+    const fetchEvents = () => {
+      fetch('/api/events')
+        .then(res => res.json())
+        .then(data => {
+          if (data.auditLogs) {
+            const evts = data.auditLogs.map((log: any) => ({
+              id: log.id,
+              time: new Date(log.timestamp).toLocaleTimeString('id-ID'),
+              text: `${log.action}: ${log.target}`,
+              type: log.operator === 'SYSTEM' ? 'SYSTEM' : 'AI'
+            }));
+            setRecentEvents(evts);
+          }
+        })
+        .catch(err => console.warn('[App] Could not load events:', err));
+    };
+    fetchEvents();
+
+    // Periodic Real-Time Sync Loop
+    const syncTimer = setInterval(() => {
+      fetch('/api/session/status')
+        .then(res => res.json())
+        .then(data => {
+          if (data.success && data.session) {
+            const s = data.session;
+            setSession(prev => ({
+              ...prev,
+              id: s.id || prev.id,
+              title: s.title || prev.title,
+              isLive: s.status === 'RUNNING' || s.status === 'LIVE',
+              isAiHostOn: s.is_ai_host_on ?? prev.isAiHostOn,
+              isPaused: s.is_paused ?? prev.isPaused,
+              isMicTakeover: s.is_mic_takeover ?? prev.isMicTakeover,
+              activeState: s.current_host_state || prev.activeState,
+              viewers: s.viewers !== undefined ? s.viewers : prev.viewers,
+              orders: s.orders !== undefined ? s.orders : prev.orders,
+              gmv: s.gmv !== undefined ? s.gmv : prev.gmv
+            }));
+          }
+        })
+        .catch(() => {});
+      fetchEvents();
+    }, 4000);
+
+    return () => clearInterval(syncTimer);
   }, []);
+
+  const handleStartLive = async () => {
+    try {
+      const res = await fetch('/api/session/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionCode: 'SES-LIVE-PROD-01',
+          title: 'Sari Glow Live Broadcast (REAL TEST MODE)'
+        })
+      });
+      const data = await res.json();
+      if (data.success && data.session) {
+        setSession(prev => ({
+          ...prev,
+          id: data.session.id || prev.id,
+          isLive: true,
+          isAiHostOn: true,
+          activeState: data.session.current_host_state || 'PRODUCT_INTRO'
+        }));
+      }
+    } catch (err) {
+      console.error('[App] Start Live error:', err);
+    }
+  };
+
+  const handleStopLive = async () => {
+    try {
+      const res = await fetch('/api/session/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'OPERATOR_STOP' })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setSession(prev => ({
+          ...prev,
+          isLive: false,
+          isAiHostOn: false,
+          activeState: 'OFFLINE'
+        }));
+      }
+    } catch (err) {
+      console.error('[App] Stop Live error:', err);
+    }
+  };
 
   const handleToggleAi = async () => {
     try {
@@ -220,23 +310,21 @@ export const App: React.FC = () => {
   };
 
   const handleEmergencyStop = async () => {
-    if (window.confirm('EMERGENCY HALT: Are you sure you want to stop the live stream and halt the AI Host immediately?')) {
-      try {
-        await fetch('/api/session/stop', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reason: 'EMERGENCY_HALT', cancelCurrentResponse: true })
-        });
-      } catch (err) {
-        console.error('Stop error:', err);
-      }
-      setSession(prev => ({
-        ...prev,
-        isLive: false,
-        isAiHostOn: false,
-        activeState: 'IDLE'
-      }));
+    try {
+      await fetch('/api/session/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'EMERGENCY_HALT', cancelCurrentResponse: true })
+      });
+    } catch (err) {
+      console.error('Stop error:', err);
     }
+    setSession(prev => ({
+      ...prev,
+      isLive: false,
+      isAiHostOn: false,
+      activeState: 'IDLE'
+    }));
   };
 
   const handleSendMessage = async (text: string) => {
@@ -262,12 +350,12 @@ export const App: React.FC = () => {
         platform: 'TikTok',
         text,
         time: 'Baru saja',
-        intent: data.data?.intent || 'GENERAL_QUESTION',
-        intentConfidence: data.data?.confidence || 0.95,
-        verifiedSku: selectedProduct.sku,
+        intent: data.data?.detectedIntent || data.data?.intent || 'GENERAL_QUESTION',
+        intentConfidence: data.data?.intentConfidence ?? data.data?.confidence ?? 0.95,
+        verifiedSku: data.data?.matchedSku || selectedProduct.sku,
         guardrailStatus: data.data?.guardrailStatus || 'APPROVED',
-        aiReply: data.data?.response || `Menjawab untuk ${selectedProduct.title}: Produk siap checkout di keranjang kuning ya kak!`,
-        latencyMs: data.data?.latencyMs || 340
+        aiReply: data.data?.generatedResponse || data.data?.response || `Menjawab untuk ${selectedProduct.title}: Produk siap checkout di keranjang kuning ya kak!`,
+        latencyMs: data.data?.executionLatencyMs || data.data?.latencyMs || 340
       };
       setChatMessages(prev => [newMsg, ...prev]);
     } catch (err) {
@@ -286,21 +374,39 @@ export const App: React.FC = () => {
       console.warn('Could not persist stock:', err);
     }
 
-    setProducts(prev => prev.map(p => (p.sku === sku ? { ...p, totalStock: newStock } : p)));
+    setProducts(prev => prev.map(p => (p.sku === sku ? {
+      ...p,
+      totalStock: newStock,
+      isLowStock: newStock <= 10,
+      isOutOfStock: newStock <= 0
+    } : p)));
     if (selectedProduct.sku === sku) {
-      setSelectedProduct(prev => ({ ...prev, totalStock: newStock }));
+      setSelectedProduct(prev => ({
+        ...prev,
+        totalStock: newStock,
+        isLowStock: newStock <= 10,
+        isOutOfStock: newStock <= 0
+      }));
     }
   };
 
   const handleSelectScriptBlock = (id: string) => {
+    const target = scriptBlocks.find(b => b.id === id);
     setScriptBlocks(prev => prev.map(b => ({ ...b, isActive: b.id === id })));
+    if (target?.step) {
+      fetch('/api/host/step', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ step: target.step })
+      }).catch(() => {});
+    }
   };
 
   return (
     <BrowserRouter>
       <div className="flex h-screen w-screen overflow-hidden bg-[#0B0F19] text-[#F1F5F9]">
-        {/* Simplified Sidebar */}
-        <Sidebar />
+        {/* Responsive Sidebar (Desktop fixed + Mobile Drawer) */}
+        <Sidebar isOpen={mobileMenuOpen} onClose={() => setMobileMenuOpen(false)} />
 
         {/* Main Content Area */}
         <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -312,13 +418,16 @@ export const App: React.FC = () => {
             isAiHostOn={session.isAiHostOn}
             isPaused={session.isPaused}
             isMicTakeover={session.isMicTakeover}
+            onOpenMenu={() => setMobileMenuOpen(true)}
+            onStartLive={handleStartLive}
+            onStopLive={handleStopLive}
             onToggleAi={handleToggleAi}
             onTogglePause={handleTogglePause}
             onToggleMic={handleToggleMic}
             onEmergencyStop={handleEmergencyStop}
           />
 
-          {/* 9 Simplified Views */}
+          {/* Views */}
           <main className="flex-1 overflow-y-auto">
             <Routes>
               <Route
@@ -332,12 +441,25 @@ export const App: React.FC = () => {
                 }
               />
               <Route
+                path="/stage"
+                element={
+                  <BroadcastStagePage
+                    session={session}
+                    currentProduct={selectedProduct}
+                    onStartLive={handleStartLive}
+                    onStopLive={handleStopLive}
+                  />
+                }
+              />
+              <Route
                 path="/live-control"
                 element={
                   <LiveControlPage
                     session={session}
                     currentProduct={selectedProduct}
                     scriptBlocks={scriptBlocks}
+                    onStartLive={handleStartLive}
+                    onStopLive={handleStopLive}
                     onToggleAi={handleToggleAi}
                     onToggleTakeover={handleToggleMic}
                     onSelectScriptBlock={handleSelectScriptBlock}
@@ -375,7 +497,7 @@ export const App: React.FC = () => {
               />
               <Route path="/knowledge" element={<KnowledgePage />} />
               <Route path="/platform" element={<PlatformPage />} />
-              <Route path="/analytics" element={<AnalyticsPage />} />
+              <Route path="/analytics" element={<AnalyticsPage session={session} />} />
               <Route path="/system" element={<SystemPage onEmergencyStop={handleEmergencyStop} />} />
             </Routes>
           </main>

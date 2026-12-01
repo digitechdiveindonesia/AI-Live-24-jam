@@ -21,6 +21,112 @@ export interface GeminiStructuredResponse {
   shouldContinueSelling: boolean;
 }
 
+export interface CostProtectionStats {
+  totalGeminiCalls: number;
+  callsInCurrentMinute: number;
+  callsToday: number;
+  maxCallsPerMinute: number;
+  maxCallsPerDay: number;
+  freeTierLimitReached: boolean;
+  cachedResponseHits: number;
+  cachedResponseCount: number;
+  estimatedCostUSD: number;
+  isZeroCostActive: boolean;
+}
+
+/**
+ * Cost-Protection Guardrail & Intelligent Safe-Response Cache.
+ * Prevents continuous API bleeding:
+ * 1. Monologue selling loops NEVER call Gemini.
+ * 2. Repeated customer questions are served from verified RAG cache at zero cost.
+ * 3. Enforces Gemini Free-Tier boundaries (15 RPM / 1500 RPD) with graceful deterministic fallback.
+ */
+export class GeminiCostProtection {
+  private static instance: GeminiCostProtection;
+  public totalCalls: number = 0;
+  public callsToday: number = 0;
+  public cachedHits: number = 0;
+  public callsTimestamps: number[] = [];
+  public maxCallsPerMinute: number = 15;
+  public maxCallsPerDay: number = 1500;
+  public dailyBudget: number = process.env.GEMINI_DAILY_BUDGET ? Math.min(parseInt(process.env.GEMINI_DAILY_BUDGET, 10), 1500) : 1000;
+  private responseCache: Map<string, { response: GeminiStructuredResponse; cachedAt: number; sku: string; price: string }> = new Map();
+
+  public static getInstance(): GeminiCostProtection {
+    if (!GeminiCostProtection.instance) {
+      GeminiCostProtection.instance = new GeminiCostProtection();
+    }
+    return GeminiCostProtection.instance;
+  }
+
+  public recordCall(): void {
+    const now = Date.now();
+    this.totalCalls++;
+    this.callsToday++;
+    this.callsTimestamps.push(now);
+    this.cleanOldTimestamps();
+    const effectiveLimit = Math.min(this.dailyBudget, this.maxCallsPerDay);
+    console.log(`[GeminiCostGuardrail] Usage counter: ${this.callsToday}/${effectiveLimit} calls today (${this.callsTimestamps.length}/${this.maxCallsPerMinute} RPM). Zero-cost guardrail active.`);
+  }
+
+  private cleanOldTimestamps(): void {
+    const oneMinuteAgo = Date.now() - 60000;
+    this.callsTimestamps = this.callsTimestamps.filter(t => t > oneMinuteAgo);
+  }
+
+  public isFreeTierLimitReached(): boolean {
+    this.cleanOldTimestamps();
+    const effectiveLimit = Math.min(this.dailyBudget, this.maxCallsPerDay);
+    return this.callsTimestamps.length >= this.maxCallsPerMinute || this.callsToday >= effectiveLimit;
+  }
+
+  public getCachedResponse(sku: string, intent: string, currentPrice: string): GeminiStructuredResponse | undefined {
+    const key = `${sku}:${intent}`;
+    const cached = this.responseCache.get(key);
+    if (cached && cached.price === currentPrice && Date.now() - cached.cachedAt < 3600000) {
+      this.cachedHits++;
+      return cached.response;
+    }
+    return undefined;
+  }
+
+  public setCachedResponse(sku: string, intent: string, currentPrice: string, response: GeminiStructuredResponse): void {
+    const key = `${sku}:${intent}`;
+    this.responseCache.set(key, {
+      response,
+      cachedAt: Date.now(),
+      sku,
+      price: currentPrice
+    });
+  }
+
+  public getStats(): CostProtectionStats {
+    this.cleanOldTimestamps();
+    return {
+      totalGeminiCalls: this.totalCalls,
+      callsInCurrentMinute: this.callsTimestamps.length,
+      callsToday: this.callsToday,
+      maxCallsPerMinute: this.maxCallsPerMinute,
+      maxCallsPerDay: this.maxCallsPerDay,
+      freeTierLimitReached: this.isFreeTierLimitReached(),
+      cachedResponseHits: this.cachedHits,
+      cachedResponseCount: this.responseCache.size,
+      estimatedCostUSD: +(this.totalCalls * 0.00002).toFixed(4),
+      isZeroCostActive: true
+    };
+  }
+
+  public reset(): void {
+    this.totalCalls = 0;
+    this.callsToday = 0;
+    this.cachedHits = 0;
+    this.callsTimestamps = [];
+    this.responseCache.clear();
+  }
+}
+
+export const geminiCostProtection = GeminiCostProtection.getInstance();
+
 export class GeminiService {
   private client: GoogleGenAI | null = null;
   private modelName = 'gemini-3.8-flash';
@@ -111,8 +217,30 @@ Return strict JSON with fields: {"intent": string, "confidence": number, "reason
     rules: string[],
     contextSummary?: string
   ): Promise<GeminiStructuredResponse> {
+    // 1. Identify intent for response caching
+    const lower = customerQuery.toLowerCase();
+    let cacheIntent = 'GENERAL_QUESTION';
+    if (lower.includes('harga') || lower.includes('berapa') || lower.includes('rp')) cacheIntent = 'PRICE_QUESTION';
+    else if (lower.includes('promo') || lower.includes('diskon') || lower.includes('potongan')) cacheIntent = 'PROMOTION_QUESTION';
+    else if (lower.includes('stok') || lower.includes('ready') || lower.includes('sisa')) cacheIntent = 'STOCK_QUESTION';
+    else if (lower.includes('kirim') || lower.includes('cod') || lower.includes('ongkir')) cacheIntent = 'SHIPPING_QUESTION';
+    else if (lower.includes('cara pakai') || lower.includes('sensitif') || lower.includes('kandungan')) cacheIntent = 'USAGE_QUESTION';
+
+    // 2. Check if a verified answer is already cached for this product and price
+    const cachedResponse = geminiCostProtection.getCachedResponse(verifiedFacts.sku, cacheIntent, verifiedFacts.price);
+    if (cachedResponse) {
+      return cachedResponse;
+    }
+
+    // 3. Free-tier rate limit guardrail: protect against budget exhaustion
+    if (geminiCostProtection.isFreeTierLimitReached()) {
+      console.warn('[GeminiService] Free-tier limit reached (15 RPM / 1500 RPD). Continuing with cached RAG product answers.');
+      return this.getDeterministicFallback(customerQuery, verifiedFacts);
+    }
+
     if (process.env.NODE_ENV !== 'test' && this.client) {
       try {
+        geminiCostProtection.recordCall();
         const timeoutMs = 2500;
         const timeoutPromise = new Promise<never>((_, reject) => {
           const timer = setTimeout(() => reject(new Error('Gemini API timeout')), timeoutMs);
@@ -162,22 +290,25 @@ Strict Output Requirements:
         const jsonMatch = text.match(/\{[\s\S]*\}/);
         if (jsonMatch) {
           const parsed = JSON.parse(jsonMatch[0]);
-          return {
+          const structured: GeminiStructuredResponse = {
             response: (parsed.response || '').replace(/[\*\_#`]/g, '').trim(),
-            intent: parsed.intent || 'GENERAL_QUESTION',
+            intent: parsed.intent || cacheIntent,
             productId: parsed.productId || verifiedFacts.sku,
             tone: parsed.tone || 'friendly',
             requiresHumanReview: Boolean(parsed.requiresHumanReview),
             shouldContinueSelling: parsed.shouldContinueSelling !== false
           };
+          geminiCostProtection.setCachedResponse(verifiedFacts.sku, cacheIntent, verifiedFacts.price, structured);
+          return structured;
         }
       } catch (err) {
         console.warn('[GeminiService] generateStructuredResponse error, fallback used:', (err as any)?.message || err);
       }
     }
 
-    // High quality deterministic fallback strictly adhering to verified facts & Indonesian live streaming rules
-    return this.getDeterministicFallback(customerQuery, verifiedFacts);
+    const fallbackResult = this.getDeterministicFallback(customerQuery, verifiedFacts);
+    geminiCostProtection.setCachedResponse(verifiedFacts.sku, cacheIntent, verifiedFacts.price, fallbackResult);
+    return fallbackResult;
   }
 
   public async generateResponse(

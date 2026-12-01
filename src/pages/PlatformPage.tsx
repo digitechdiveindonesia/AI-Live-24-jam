@@ -49,6 +49,55 @@ export const PlatformPage: React.FC = () => {
   const [verifyReport, setVerifyReport] = useState<any | null>(null);
   const [manualInputs, setManualInputs] = useState<Record<string, string>>({});
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [authLink, setAuthLink] = useState<{ platform: string; url: string } | null>(null);
+  const [customPlatforms, setCustomPlatforms] = useState<any[]>([]);
+  const [editingCustomId, setEditingCustomId] = useState<string | null>(null);
+  const [customForm, setCustomForm] = useState<{ accountLabel: string; endpointUrl: string; apiKey: string }>({
+    accountLabel: '',
+    endpointUrl: '',
+    apiKey: ''
+  });
+
+  const loadCustomPlatforms = () => {
+    fetch('/api/platforms/custom')
+      .then(res => res.json())
+      .then(data => {
+        if (data.success && data.platforms) setCustomPlatforms(data.platforms);
+      })
+      .catch(() => {});
+  };
+
+  const handleSaveCustomPlatform = async (id: string) => {
+    try {
+      const res = await fetch(`/api/platforms/custom/${id}/connect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(customForm)
+      });
+      const data = await res.json();
+      if (data.success) {
+        setActionMessage(`${data.platform.name} API linked successfully.`);
+        setEditingCustomId(null);
+        setCustomForm({ accountLabel: '', endpointUrl: '', apiKey: '' });
+        loadCustomPlatforms();
+      }
+    } catch {
+      setActionMessage(`Failed to link ${id} API.`);
+    }
+  };
+
+  const handleDisconnectCustomPlatform = async (id: string) => {
+    try {
+      const res = await fetch(`/api/platforms/custom/${id}/disconnect`, { method: 'POST' });
+      const data = await res.json();
+      if (data.success) {
+        setActionMessage(`${data.platform.name} disconnected.`);
+        loadCustomPlatforms();
+      }
+    } catch {
+      setActionMessage(`Failed to disconnect ${id}.`);
+    }
+  };
 
   const loadPlatformData = () => {
     fetch('/api/platform/capabilities')
@@ -80,6 +129,7 @@ export const PlatformPage: React.FC = () => {
 
     loadConflicts();
     loadSyncRuns();
+    loadCustomPlatforms();
   };
 
   const loadConflicts = () => {
@@ -110,20 +160,18 @@ export const PlatformPage: React.FC = () => {
       const res = await fetch(route);
       const data = await res.json();
       if (data.success && data.url) {
-        setActionMessage(`OAuth authorization initiated for ${platformId.toUpperCase()}. State: ${data.state?.substring(0, 10)}...`);
-        // If in simulation/demo, simulate successful callback
-        const callbackRoute = platformId === 'tiktok'
-          ? `/api/platforms/tiktok-shop/callback?code=mock_auth_code_live&state=${data.state}`
-          : `/api/platforms/shopee/callback?code=mock_auth_code_live&state=${data.state}&shop_id=SHOPEE_SHOP_29104`;
-        const cbRes = await fetch(callbackRoute);
-        const cbData = await cbRes.json();
-        if (cbData.success) {
-          setActionMessage(`Connected ${platformId.toUpperCase()} successfully: ${cbData.message}`);
-          loadPlatformData();
+        setAuthLink({ platform: platformId.toUpperCase(), url: data.url });
+        setActionMessage(`OAuth authorization URL generated for ${platformId.toUpperCase()}. Click the Partner Center link below to authenticate.`);
+        try {
+          window.open(data.url, '_blank');
+        } catch {
+          // Popup blocked or iFrame sandbox, banner link provides direct user click
         }
+      } else {
+        setActionMessage(`Cannot connect ${platformId.toUpperCase()}: ${data.error || 'Partner credentials not configured in environment'}`);
       }
-    } catch {
-      setActionMessage(`Failed to initiate ${platformId} authorization`);
+    } catch (err: any) {
+      setActionMessage(`Failed to initiate ${platformId} authorization: ${err.message || 'Network error'}`);
     }
   };
 
@@ -308,6 +356,27 @@ export const PlatformPage: React.FC = () => {
         <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl flex items-center justify-between text-xs text-slate-300 font-mono">
           <span>{actionMessage}</span>
           <button onClick={() => setActionMessage(null)} className="text-slate-500 hover:text-slate-300 text-sm">✕</button>
+        </div>
+      )}
+
+      {authLink && (
+        <div className="p-4 bg-cyan-950/80 border border-cyan-800 rounded-xl flex items-center justify-between text-xs text-cyan-200">
+          <div className="flex items-center gap-2.5">
+            <Key className="w-4 h-4 text-cyan-400 shrink-0" />
+            <span>OAuth authorization ready for <strong className="text-white">{authLink.platform}</strong>. Click to open official Partner Center:</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={authLink.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 bg-cyan-500 hover:bg-cyan-400 text-slate-900 font-bold rounded-lg flex items-center gap-1.5 transition-colors shadow-sm"
+            >
+              <span>Open Partner Center</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <button onClick={() => setAuthLink(null)} className="text-slate-400 hover:text-slate-200 ml-2 text-sm">✕</button>
+          </div>
         </div>
       )}
 
@@ -638,6 +707,114 @@ export const PlatformPage: React.FC = () => {
           </div>
         )}
       </Drawer>
+
+      {/* Other Marketplace & Social Live API Integrations */}
+      <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-100">Other Platforms & Custom API Hub</h3>
+            <p className="text-xs text-slate-400">
+              Hubungkan API Tokopedia, Lazada, YouTube Live, Instagram Live, atau Webhook Custom langsung dari browser.
+            </p>
+          </div>
+          <span className="text-[11px] font-mono text-cyan-400 bg-cyan-950/40 px-2.5 py-1 rounded border border-cyan-800">
+            {customPlatforms.filter(p => p.status === 'CONNECTED').length} / {customPlatforms.length} Linked
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {customPlatforms.map((plat) => {
+            const isConnected = plat.status === 'CONNECTED';
+            const isEditing = editingCustomId === plat.id;
+            return (
+              <div
+                key={plat.id}
+                className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3 flex flex-col justify-between"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-100">{plat.name}</span>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold border ${
+                      isConnected
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}>
+                      {isConnected ? 'LINKED' : 'READY'}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 font-mono truncate">
+                    {plat.accountLabel ? `Account: ${plat.accountLabel}` : plat.endpointUrl || 'Custom Webhook Endpoint'}
+                  </div>
+                </div>
+
+                {isEditing ? (
+                  <div className="space-y-2 pt-2 border-t border-slate-800">
+                    <input
+                      type="text"
+                      value={customForm.accountLabel}
+                      onChange={e => setCustomForm(prev => ({ ...prev, accountLabel: e.target.value }))}
+                      placeholder="Nama Toko / Channel"
+                      className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-200"
+                    />
+                    <input
+                      type="text"
+                      value={customForm.endpointUrl}
+                      onChange={e => setCustomForm(prev => ({ ...prev, endpointUrl: e.target.value }))}
+                      placeholder="API / Webhook URL"
+                      className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-200"
+                    />
+                    <input
+                      type="password"
+                      value={customForm.apiKey}
+                      onChange={e => setCustomForm(prev => ({ ...prev, apiKey: e.target.value }))}
+                      placeholder="API Key / Access Token (opsional)"
+                      className="w-full bg-slate-950 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-200"
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => handleSaveCustomPlatform(plat.id)}
+                        className="flex-1 py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold"
+                      >
+                        Simpan & Link
+                      </button>
+                      <button
+                        onClick={() => setEditingCustomId(null)}
+                        className="px-3 py-1.5 rounded bg-slate-800 text-slate-300 text-xs"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      onClick={() => {
+                        setEditingCustomId(plat.id);
+                        setCustomForm({
+                          accountLabel: plat.accountLabel || '',
+                          endpointUrl: plat.endpointUrl || '',
+                          apiKey: ''
+                        });
+                      }}
+                      className="flex-1 py-1.5 px-3 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-xs font-semibold transition-colors"
+                    >
+                      {isConnected ? 'Edit API Link' : 'Link API'}
+                    </button>
+                    {isConnected && (
+                      <button
+                        onClick={() => handleDisconnectCustomPlatform(plat.id)}
+                        className="py-1.5 px-3 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-semibold"
+                      >
+                        Unlink
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 };
