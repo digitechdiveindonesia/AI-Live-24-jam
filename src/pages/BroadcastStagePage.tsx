@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { BroadcastSession, ProductItem } from '../types';
 import { liveSpeechPlayer } from '../utils/liveSpeech';
+import { saveLocalVideoBlob, loadLocalVideoBlobUrl, clearLocalVideoBlobs } from '../utils/localVideoStore';
 
 interface BroadcastStagePageProps {
   session: BroadcastSession;
@@ -170,6 +171,21 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
 
   useEffect(() => {
     fetchQaStatus();
+    // Restore user-uploaded MP4 blobs from IndexedDB (persists across refreshes at Rp0)
+    Promise.all([
+      loadLocalVideoBlobUrl('idleUrl'),
+      loadLocalVideoBlobUrl('talkingUrl'),
+      loadLocalVideoBlobUrl('promoUrl')
+    ]).then(([idleBlob, talkingBlob, promoBlob]) => {
+      if (idleBlob || talkingBlob || promoBlob) {
+        setVideos(prev => ({
+          idleUrl: idleBlob || prev.idleUrl,
+          talkingUrl: talkingBlob || prev.talkingUrl,
+          promoUrl: promoBlob || prev.promoUrl
+        }));
+      }
+    }).catch(() => {});
+
     const timer = setInterval(fetchQaStatus, 4000);
     return () => {
       clearInterval(timer);
@@ -198,6 +214,12 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     }
   };
 
+  const handleResetVideos = async () => {
+    await clearLocalVideoBlobs();
+    persistVideos({ ...DEFAULT_VIDEOS });
+    setQaBanner('Kembali ke video bawaan Sari (studio clean loop).');
+  };
+
   const handleSaveLocalGeminiKey = (val: string) => {
     setLocalGeminiKey(val);
     try {
@@ -208,11 +230,12 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     }
   };
 
-  const handleLocalVideoFile = (slot: keyof AvatarVideos, file?: File | null) => {
+  const handleLocalVideoFile = async (slot: keyof AvatarVideos, file?: File | null) => {
     if (!file) return;
     const blobUrl = URL.createObjectURL(file);
     persistVideos({ ...videos, [slot]: blobUrl });
-    setQaBanner(`Video ${slot.replace('Url', '').toUpperCase()} (${file.name}) dimuat langsung di browser — Rp0 tanpa biaya upload server.`);
+    await saveLocalVideoBlob(slot, file);
+    setQaBanner(`Video ${slot.replace('Url', '').toUpperCase()} (${file.name}) tersimpan permanen di perangkat ini (IndexedDB, Rp0) — aman meski halaman di-refresh.`);
   };
 
   const speakText = async (text: string, targetState: 'TALKING' | 'PROMO' = 'TALKING') => {
@@ -599,7 +622,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
               </p>
             </div>
             <button
-              onClick={() => persistVideos({ ...DEFAULT_VIDEOS })}
+              onClick={handleResetVideos}
               className="text-[11px] px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
             >
               Reset ke Video Bawaan Sari
