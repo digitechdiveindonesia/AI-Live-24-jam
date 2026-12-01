@@ -130,25 +130,30 @@ export const geminiCostProtection = GeminiCostProtection.getInstance();
 export class GeminiService {
   private client: GoogleGenAI | null = null;
   private initializedKey: string = '';
-  private modelName = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
-  private fallbackModelName = 'gemini-2.0-flash';
+  private modelName = process.env.GEMINI_MODEL?.trim() || 'gemini-flash-lite-latest';
+  private fallbackModels = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
   public lastCallSource: 'GEMINI_LIVE' | 'CACHE' | 'FALLBACK' = 'FALLBACK';
+  public lastModelUsed: string | null = null;
   public lastError: string | null = null;
 
   constructor() {
     this.ensureClient();
   }
 
-  private ensureClient(): GoogleGenAI | null {
-    const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
+  private ensureClient(apiKeyOverride?: string): GoogleGenAI | null {
+    const apiKey = (process.env.GEMINI_API_KEY?.trim() || apiKeyOverride?.trim() || '');
     if (!apiKey) return null;
     if (this.client && this.initializedKey === apiKey) {
       return this.client;
     }
     try {
-      this.client = new GoogleGenAI({ apiKey });
-      this.initializedKey = apiKey;
-      return this.client;
+      const created = new GoogleGenAI({ apiKey });
+      // Only cache process-level env key on singleton; per-request keys stay ephemeral
+      if (process.env.GEMINI_API_KEY?.trim() === apiKey) {
+        this.client = created;
+        this.initializedKey = apiKey;
+      }
+      return created;
     } catch (err) {
       console.warn('[GeminiService] Failed to initialize client, fallback mode enabled:', err);
       return null;
@@ -163,8 +168,9 @@ export class GeminiService {
     return {
       configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       model: this.modelName,
-      fallbackModel: this.fallbackModelName,
+      fallbackModels: this.fallbackModels,
       lastCallSource: this.lastCallSource,
+      lastModelUsed: this.lastModelUsed,
       lastError: this.lastError
     };
   }
@@ -211,7 +217,8 @@ export class GeminiService {
       shipping: string;
     },
     rules: string[],
-    contextSummary?: string
+    contextSummary?: string,
+    apiKeyOverride?: string
   ): Promise<GeminiStructuredResponse> {
     // 1. Identify intent for response caching
     const lower = customerQuery.toLowerCase();
@@ -242,7 +249,7 @@ export class GeminiService {
       return this.getDeterministicFallback(customerQuery, verifiedFacts);
     }
 
-    const client = this.ensureClient();
+    const client = this.ensureClient(apiKeyOverride);
     if (process.env.NODE_ENV !== 'test' && client) {
       const prompt = `You are Sari, an energetic Indonesian AI live commerce host.
 Authoritative facts (MUST NOT BE CONTRADICTED):
@@ -277,7 +284,7 @@ Strict Output Requirements:
   "shouldContinueSelling": boolean
 }`;
 
-      const modelsToTry = [this.modelName, this.fallbackModelName];
+      const modelsToTry = Array.from(new Set([this.modelName, ...this.fallbackModels]));
       for (const modelId of modelsToTry) {
         try {
           geminiCostProtection.recordCall();
@@ -307,6 +314,7 @@ Strict Output Requirements:
             };
             if (structured.response) {
               this.lastCallSource = 'GEMINI_LIVE';
+              this.lastModelUsed = modelId;
               this.lastError = null;
               geminiCostProtection.setCachedResponse(verifiedFacts.sku, cacheBucket, verifiedFacts.price, structured);
               return structured;
@@ -321,6 +329,7 @@ Strict Output Requirements:
               shouldContinueSelling: true
             };
             this.lastCallSource = 'GEMINI_LIVE';
+            this.lastModelUsed = modelId;
             this.lastError = null;
             geminiCostProtection.setCachedResponse(verifiedFacts.sku, cacheBucket, verifiedFacts.price, structured);
             return structured;

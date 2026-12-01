@@ -61,6 +61,7 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     if (!message) {
       return res.status(400).json({ error: 'message is required' });
     }
+    const headerKey = typeof req.headers['x-gemini-api-key'] === 'string' ? req.headers['x-gemini-api-key'].trim() : undefined;
 
     const result = await conversationOrchestrator.handleCustomerMessage(
       db.session.id,
@@ -71,11 +72,17 @@ app.post('/api/chat', async (req: Request, res: Response) => {
         customerId: customerId || `cust-${(handle || 'viewer').replace('@', '')}`,
         platform: platform || 'TikTok',
         sku: sku || db.session.current_sku,
-        skipTtsDelay: skipTtsDelay ?? true
+        skipTtsDelay: skipTtsDelay ?? true,
+        apiKeyOverride: headerKey
       }
     );
 
-    res.json({ success: true, data: result });
+    res.json({
+      success: true,
+      data: result,
+      aiSource: geminiService.lastCallSource,
+      aiModel: geminiService.lastModelUsed || geminiService.getModelName()
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -1400,8 +1407,19 @@ app.post('/api/qa-picker/enqueue', (req: Request, res: Response) => {
 app.post('/api/qa-picker/pick', async (req: Request, res: Response) => {
   try {
     const { sku, force } = req.body || {};
-    const result = await smartQaPickerService.pickBestAndAnswer({ sku, force: Boolean(force) });
-    res.json({ success: true, result, status: smartQaPickerService.getStatus() });
+    const headerKey = typeof req.headers['x-gemini-api-key'] === 'string' ? req.headers['x-gemini-api-key'].trim() : undefined;
+    const result = await smartQaPickerService.pickBestAndAnswer({
+      sku,
+      force: Boolean(force),
+      apiKeyOverride: headerKey
+    });
+    res.json({
+      success: true,
+      result,
+      aiSource: geminiService.lastCallSource,
+      aiModel: geminiService.lastModelUsed || geminiService.getModelName(),
+      status: smartQaPickerService.getStatus()
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }

@@ -2874,23 +2874,27 @@ var geminiCostProtection = GeminiCostProtection.getInstance();
 var GeminiService = class {
   client = null;
   initializedKey = "";
-  modelName = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
-  fallbackModelName = "gemini-2.0-flash";
+  modelName = process.env.GEMINI_MODEL?.trim() || "gemini-flash-lite-latest";
+  fallbackModels = ["gemini-3.5-flash-lite", "gemini-3.8-flash"];
   lastCallSource = "FALLBACK";
+  lastModelUsed = null;
   lastError = null;
   constructor() {
     this.ensureClient();
   }
-  ensureClient() {
-    const apiKey = process.env.GEMINI_API_KEY?.trim() || "";
+  ensureClient(apiKeyOverride) {
+    const apiKey = process.env.GEMINI_API_KEY?.trim() || apiKeyOverride?.trim() || "";
     if (!apiKey) return null;
     if (this.client && this.initializedKey === apiKey) {
       return this.client;
     }
     try {
-      this.client = new import_genai.GoogleGenAI({ apiKey });
-      this.initializedKey = apiKey;
-      return this.client;
+      const created = new import_genai.GoogleGenAI({ apiKey });
+      if (process.env.GEMINI_API_KEY?.trim() === apiKey) {
+        this.client = created;
+        this.initializedKey = apiKey;
+      }
+      return created;
     } catch (err) {
       console.warn("[GeminiService] Failed to initialize client, fallback mode enabled:", err);
       return null;
@@ -2903,8 +2907,9 @@ var GeminiService = class {
     return {
       configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       model: this.modelName,
-      fallbackModel: this.fallbackModelName,
+      fallbackModels: this.fallbackModels,
       lastCallSource: this.lastCallSource,
+      lastModelUsed: this.lastModelUsed,
       lastError: this.lastError
     };
   }
@@ -2934,7 +2939,7 @@ var GeminiService = class {
    * - Easy for TTS (no markdown, no bullets)
    * - Grounded in verified Product DB data
    */
-  async generateStructuredResponse(customerQuery, verifiedFacts, rules, contextSummary) {
+  async generateStructuredResponse(customerQuery, verifiedFacts, rules, contextSummary, apiKeyOverride) {
     const lower = customerQuery.toLowerCase();
     let cacheIntent = "GENERAL_QUESTION";
     if (lower.includes("harga") || lower.includes("berapa") || lower.includes("rp")) cacheIntent = "PRICE_QUESTION";
@@ -2954,7 +2959,7 @@ var GeminiService = class {
       this.lastCallSource = "FALLBACK";
       return this.getDeterministicFallback(customerQuery, verifiedFacts);
     }
-    const client = this.ensureClient();
+    const client = this.ensureClient(apiKeyOverride);
     if (process.env.NODE_ENV !== "test" && client) {
       const prompt = `You are Sari, an energetic Indonesian AI live commerce host.
 Authoritative facts (MUST NOT BE CONTRADICTED):
@@ -2988,7 +2993,7 @@ Strict Output Requirements:
   "requiresHumanReview": boolean,
   "shouldContinueSelling": boolean
 }`;
-      const modelsToTry = [this.modelName, this.fallbackModelName];
+      const modelsToTry = Array.from(/* @__PURE__ */ new Set([this.modelName, ...this.fallbackModels]));
       for (const modelId of modelsToTry) {
         try {
           geminiCostProtection.recordCall();
@@ -3016,6 +3021,7 @@ Strict Output Requirements:
             };
             if (structured.response) {
               this.lastCallSource = "GEMINI_LIVE";
+              this.lastModelUsed = modelId;
               this.lastError = null;
               geminiCostProtection.setCachedResponse(verifiedFacts.sku, cacheBucket, verifiedFacts.price, structured);
               return structured;
@@ -3030,6 +3036,7 @@ Strict Output Requirements:
               shouldContinueSelling: true
             };
             this.lastCallSource = "GEMINI_LIVE";
+            this.lastModelUsed = modelId;
             this.lastError = null;
             geminiCostProtection.setCachedResponse(verifiedFacts.sku, cacheBucket, verifiedFacts.price, structured);
             return structured;
@@ -3693,7 +3700,8 @@ var ConversationOrchestrator = class {
         shipping: "Pengiriman setiap hari, ready COD ke seluruh Indonesia"
       },
       rulesList,
-      contextSummary
+      contextSummary,
+      message.apiKeyOverride
     );
     const guardrailResult = guardrailService.auditResponse(structuredAi.response, verifiedFacts);
     const finalAnswer = guardrailResult.sanitizedText;
@@ -11521,11 +11529,12 @@ var SmartQaPickerService = class _SmartQaPickerService {
         customerId: `cust-${(winner.handle || winner.author).replace("@", "").toLowerCase()}`,
         platform: winner.platform === "Shopee" ? "Shopee" : "TikTok",
         sku: options?.sku || db.session.current_sku || "SKU-001",
-        skipTtsDelay: true
+        skipTtsDelay: true,
+        apiKeyOverride: options?.apiKeyOverride
       }
     );
-    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY);
-    const mode = hasGeminiKey && !quotaExhausted ? "GEMINI_FREE_TIER" : "LOCAL_RAG_FALLBACK";
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim() || options?.apiKeyOverride?.trim());
+    const mode = geminiService.lastCallSource === "GEMINI_LIVE" || hasGeminiKey && !quotaExhausted ? "GEMINI_FREE_TIER" : "LOCAL_RAG_FALLBACK";
     return {
       answered: true,
       mode,
@@ -11641,6 +11650,7 @@ app.post("/api/chat", async (req, res) => {
     if (!message) {
       return res.status(400).json({ error: "message is required" });
     }
+    const headerKey = typeof req.headers["x-gemini-api-key"] === "string" ? req.headers["x-gemini-api-key"].trim() : void 0;
     const result = await conversationOrchestrator.handleCustomerMessage(
       db.session.id,
       {
@@ -11650,10 +11660,16 @@ app.post("/api/chat", async (req, res) => {
         customerId: customerId || `cust-${(handle || "viewer").replace("@", "")}`,
         platform: platform || "TikTok",
         sku: sku || db.session.current_sku,
-        skipTtsDelay: skipTtsDelay ?? true
+        skipTtsDelay: skipTtsDelay ?? true,
+        apiKeyOverride: headerKey
       }
     );
-    res.json({ success: true, data: result });
+    res.json({
+      success: true,
+      data: result,
+      aiSource: geminiService.lastCallSource,
+      aiModel: geminiService.lastModelUsed || geminiService.getModelName()
+    });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -12714,8 +12730,19 @@ app.post("/api/qa-picker/enqueue", (req, res) => {
 app.post("/api/qa-picker/pick", async (req, res) => {
   try {
     const { sku, force } = req.body || {};
-    const result = await smartQaPickerService.pickBestAndAnswer({ sku, force: Boolean(force) });
-    res.json({ success: true, result, status: smartQaPickerService.getStatus() });
+    const headerKey = typeof req.headers["x-gemini-api-key"] === "string" ? req.headers["x-gemini-api-key"].trim() : void 0;
+    const result = await smartQaPickerService.pickBestAndAnswer({
+      sku,
+      force: Boolean(force),
+      apiKeyOverride: headerKey
+    });
+    res.json({
+      success: true,
+      result,
+      aiSource: geminiService.lastCallSource,
+      aiModel: geminiService.lastModelUsed || geminiService.getModelName(),
+      status: smartQaPickerService.getStatus()
+    });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
