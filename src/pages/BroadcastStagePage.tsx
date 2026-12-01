@@ -15,7 +15,8 @@ import {
   Upload,
   Filter,
   Zap,
-  AlertTriangle
+  AlertTriangle,
+  KeyRound
 } from 'lucide-react';
 import { BroadcastSession, ProductItem } from '../types';
 import { liveSpeechPlayer } from '../utils/liveSpeech';
@@ -33,6 +34,7 @@ interface StageQuestion {
   reply: string;
   intent: string;
   mergedCount?: number;
+  aiSource?: string;
 }
 
 interface AvatarVideos {
@@ -42,6 +44,7 @@ interface AvatarVideos {
 }
 
 const STORAGE_KEY = 'sarai_avatar_videos_v1';
+const GEMINI_KEY_STORAGE = 'sarai_gemini_api_key_local';
 
 export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   session,
@@ -55,6 +58,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const [isAutoLoop, setIsAutoLoop] = useState(false);
   const [isAnswering, setIsAnswering] = useState(false);
   const [voiceEngine, setVoiceEngine] = useState<string>('READY');
+  const [lastAiSource, setLastAiSource] = useState<string>('READY');
   const [currentStep, setCurrentStep] = useState<string>('STANDBY');
   const [avatarState, setAvatarState] = useState<'IDLE' | 'TALKING' | 'PROMO'>('IDLE');
   const [subtitle, setSubtitle] = useState<string>(
@@ -64,6 +68,16 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const [viewerInput, setViewerInput] = useState('');
   const [viewerName, setViewerName] = useState('Kak Rina');
   const [history, setHistory] = useState<StageQuestion[]>([]);
+
+  // Optional browser-local Gemini API Key (for instant live testing without waiting for Vercel env redeploy)
+  const [localGeminiKey, setLocalGeminiKey] = useState<string>(() => {
+    try {
+      return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [showKeyPanel, setShowKeyPanel] = useState(false);
 
   // Dual-state Video Avatar configuration (persisted URLs + local MP4 file picker)
   const [videos, setVideos] = useState<AvatarVideos>(() => {
@@ -111,13 +125,22 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const persistVideos = (next: AvatarVideos) => {
     setVideos(next);
     try {
-      // Only persist http/https URLs (blob: URLs are per-session)
       const toSave: AvatarVideos = {
         idleUrl: next.idleUrl.startsWith('blob:') ? '' : next.idleUrl,
         talkingUrl: next.talkingUrl.startsWith('blob:') ? '' : next.talkingUrl,
         promoUrl: next.promoUrl.startsWith('blob:') ? '' : next.promoUrl
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveLocalGeminiKey = (val: string) => {
+    setLocalGeminiKey(val);
+    try {
+      if (val.trim()) localStorage.setItem(GEMINI_KEY_STORAGE, val.trim());
+      else localStorage.removeItem(GEMINI_KEY_STORAGE);
     } catch {
       // ignore
     }
@@ -149,13 +172,18 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const tryAnswerQueuedBestQuestion = async (force: boolean = false): Promise<boolean> => {
     if (answeringRef.current) return false;
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (localGeminiKey.trim()) {
+        headers['x-gemini-api-key'] = localGeminiKey.trim();
+      }
       const res = await fetch('/api/qa-picker/pick', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ sku: currentProduct.sku, force })
       });
       const data = await res.json();
       if (data.status) setQaStatus({ success: true, ...data.status });
+      if (data.aiSource) setLastAiSource(data.aiModel ? `${data.aiSource} (${data.aiModel})` : data.aiSource);
 
       if (data.result?.mode === 'VIDEO_LOOP_ONLY') {
         setCurrentStep('MP4 VIDEO LOOP FALLBACK');
@@ -181,7 +209,8 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
           question: winner.text,
           reply,
           intent: winner.category,
-          mergedCount: data.result.mergedDuplicates
+          mergedCount: data.result.mergedDuplicates,
+          aiSource: data.aiSource
         };
         setActiveQuestion(entry);
         setHistory(prev => [entry, ...prev].slice(0, 8));
@@ -393,6 +422,20 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <button
+            onClick={() => setShowKeyPanel(!showKeyPanel)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+              localGeminiKey || qaStatus?.geminiQuota?.configured
+                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                : showKeyPanel
+                  ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                  : 'bg-slate-900 text-amber-300 border-slate-700 hover:bg-slate-800'
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>{localGeminiKey || qaStatus?.geminiQuota?.configured ? 'Gemini Key Ready' : 'Pasang Gemini Key'}</span>
+          </button>
+
+          <button
             onClick={() => setShowVideoPanel(!showVideoPanel)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
               showVideoPanel
@@ -442,6 +485,43 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Collapsible Gemini Free-Tier Key Panel (Browser-local only, sent over HTTPS header) */}
+      {showKeyPanel && (
+        <div className="bg-[#111827] border border-emerald-500/30 rounded-2xl p-4 sm:p-5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
+                <KeyRound className="w-4 h-4" />
+                <span>Gemini Free-Tier API Key (Langsung Hidup di Browser Ini)</span>
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Disimpan lokal di browser HP/PC ini saja (tidak disimpan di GitHub) & dikirim lewat HTTPS header untuk mengaktifkan model cepat <span className="font-mono text-cyan-300">gemini-flash-lite-latest</span>. Untuk permanen semua device, pasang juga di Vercel Env <span className="font-mono text-slate-300">GEMINI_API_KEY</span>.
+              </p>
+            </div>
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">
+              AI Source: {lastAiSource}
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={localGeminiKey}
+              onChange={(e) => handleSaveLocalGeminiKey(e.target.value)}
+              placeholder="Paste Gemini API Key gratis dari Google AI Studio..."
+              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-500"
+            />
+            {localGeminiKey && (
+              <button
+                onClick={() => handleSaveLocalGeminiKey('')}
+                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-rose-300 border border-slate-700"
+              >
+                Hapus
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Collapsible Avatar Video Studio (MP4 URL or Local File Upload) */}
       {showVideoPanel && (

@@ -1,6 +1,6 @@
 import { db } from '../db';
 import { conversationOrchestrator, OrchestrationResult } from './ConversationOrchestrator';
-import { geminiCostProtection } from './GeminiService';
+import { geminiCostProtection, geminiService } from './GeminiService';
 
 export type QuotaFallbackMode = 'VIDEO_LOOP_ONLY' | 'RAG_CACHE_FALLBACK';
 
@@ -251,7 +251,7 @@ export class SmartQaPickerService {
     };
   }
 
-  public async pickBestAndAnswer(options?: { sku?: string; force?: boolean }): Promise<PickAnswerResult> {
+  public async pickBestAndAnswer(options?: { sku?: string; force?: boolean; apiKeyOverride?: string }): Promise<PickAnswerResult> {
     const now = Date.now();
     this.pruneRecentlyAnswered(now);
 
@@ -311,12 +311,15 @@ export class SmartQaPickerService {
         customerId: `cust-${(winner.handle || winner.author).replace('@', '').toLowerCase()}`,
         platform: (winner.platform === 'Shopee' ? 'Shopee' : 'TikTok'),
         sku: options?.sku || db.session.current_sku || 'SKU-001',
-        skipTtsDelay: true
+        skipTtsDelay: true,
+        apiKeyOverride: options?.apiKeyOverride
       }
     );
 
-    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY);
-    const mode = hasGeminiKey && !quotaExhausted ? 'GEMINI_FREE_TIER' : 'LOCAL_RAG_FALLBACK';
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim() || options?.apiKeyOverride?.trim());
+    const mode = (geminiService.lastCallSource === 'GEMINI_LIVE' || (hasGeminiKey && !quotaExhausted))
+      ? 'GEMINI_FREE_TIER'
+      : 'LOCAL_RAG_FALLBACK';
 
     return {
       answered: true,
