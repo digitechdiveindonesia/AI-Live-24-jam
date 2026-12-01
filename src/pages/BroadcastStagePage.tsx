@@ -16,7 +16,10 @@ import {
   Filter,
   Zap,
   AlertTriangle,
-  KeyRound
+  KeyRound,
+  Camera,
+  Cpu,
+  Package
 } from 'lucide-react';
 import { BroadcastSession, ProductItem } from '../types';
 import { liveSpeechPlayer } from '../utils/liveSpeech';
@@ -24,7 +27,9 @@ import { saveLocalVideoBlob, loadLocalVideoBlobUrl, clearLocalVideoBlobs } from 
 
 interface BroadcastStagePageProps {
   session: BroadcastSession;
+  products: ProductItem[];
   currentProduct: ProductItem;
+  onSelectProduct: (product: ProductItem) => void;
   onStartLive: () => void;
   onStopLive: () => void;
 }
@@ -36,21 +41,13 @@ interface StageQuestion {
   intent: string;
   mergedCount?: number;
   aiSource?: string;
+  replyMode?: string;
 }
 
-interface AvatarVideos {
-  idleUrl: string;
-  talkingUrl: string;
-  promoUrl: string;
-}
-
-const STORAGE_KEY = 'sarai_avatar_videos_v2';
+const PRODUCT_VIDEOS_STORAGE_KEY = 'sarai_product_videos_v1';
+const WORKER_URL_STORAGE_KEY = 'sarai_video_worker_url_v1';
 const GEMINI_KEY_STORAGE = 'sarai_gemini_api_key_local';
-const DEFAULT_VIDEOS: AvatarVideos = {
-  idleUrl: '/sari-idle.mp4',
-  talkingUrl: '/sari-talking.mp4',
-  promoUrl: '/sari-talking.mp4'
-};
+const DEFAULT_LOOP_VIDEO = '/sari-idle.mp4';
 
 function normalizeVideoUrl(raw: string): string {
   const trimmed = (raw || '').trim();
@@ -61,9 +58,24 @@ function normalizeVideoUrl(raw: string): string {
   return trimmed;
 }
 
+function supportsAnonymousCors(url: string): boolean {
+  if (!url) return false;
+  return (
+    url.startsWith('/') ||
+    url.startsWith('blob:') ||
+    url.startsWith('data:') ||
+    url.includes('cloudinary.com') ||
+    url.includes('supabase.co') ||
+    url.includes('r2.dev') ||
+    url.includes('githubusercontent.com')
+  );
+}
+
 export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   session,
+  products,
   currentProduct,
+  onSelectProduct,
   onStartLive,
   onStopLive
 }) => {
@@ -72,21 +84,41 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isAutoLoop, setIsAutoLoop] = useState(false);
   const [isAnswering, setIsAnswering] = useState(false);
+  const [isGeneratingVideo, setIsGeneratingVideo] = useState(false);
   const [voiceEngine, setVoiceEngine] = useState<string>('READY');
   const [lastAiSource, setLastAiSource] = useState<string>('READY');
-  const [currentStep, setCurrentStep] = useState<string>('STANDBY');
-  const [avatarState, setAvatarState] = useState<'IDLE' | 'TALKING' | 'PROMO'>('IDLE');
+  const [currentStep, setCurrentStep] = useState<string>('PRODUCT LOOP');
   const [videoNeedsTap, setVideoNeedsTap] = useState(false);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [subtitle, setSubtitle] = useState<string>(
-    'Klik "Mulai Selling Loop" atau "Simulasi Banjir 8 Chat" — AI akan menyaring spam, menjawab 1 pertanyaan terbaik dengan video talking + suara Indonesia, dan otomatis lanjut loop MP4 jika kuota gratis harian mentok.'
+    'Pilih produk di bawah → MP4 otomatis berganti sesuai produk. Saat ada pertanyaan masuk, MP4 langsung pause di Last Scene, AI capture frame terakhir & jawab (pakai GPU lip-sync jika terhubung, atau suara Gemini Live di Last Scene), lalu lanjut tepat dari detik terakhir!'
   );
   const [activeQuestion, setActiveQuestion] = useState<StageQuestion | null>(null);
   const [viewerInput, setViewerInput] = useState('');
   const [viewerName, setViewerName] = useState('Kak Rina');
   const [history, setHistory] = useState<StageQuestion[]>([]);
 
-  // Optional browser-local Gemini API Key (for instant live testing without waiting for Vercel env redeploy)
+  // Per-Product MP4 Map: { 'SKU-001': 'https://... or blob:...', 'SKU-002': '...' }
+  const [productVideoMap, setProductVideoMap] = useState<Record<string, string>>(() => {
+    try {
+      const saved = localStorage.getItem(PRODUCT_VIDEOS_STORAGE_KEY);
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+
+  // External GPU Video Worker URL (e.g., Cloudflare Tunnel -> Cue Studio RTX 4000 / SadTalker / MuseTalk / HuggingFace Space)
+  const [videoWorkerUrl, setVideoWorkerUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem(WORKER_URL_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  // Optional browser-local Gemini API Key
   const [localGeminiKey, setLocalGeminiKey] = useState<string>(() => {
     try {
       return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
@@ -94,25 +126,14 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
       return '';
     }
   });
-  const [showKeyPanel, setShowKeyPanel] = useState(false);
 
-  // Dual-state Video Avatar configuration (defaults to built-in H.264 MP4 studio loops)
-  const [videos, setVideos] = useState<AvatarVideos>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return {
-          idleUrl: parsed.idleUrl || DEFAULT_VIDEOS.idleUrl,
-          talkingUrl: parsed.talkingUrl || DEFAULT_VIDEOS.talkingUrl,
-          promoUrl: parsed.promoUrl || DEFAULT_VIDEOS.promoUrl
-        };
-      }
-    } catch {
-      // ignore
-    }
-    return { ...DEFAULT_VIDEOS };
-  });
+  // Last-Scene Capture + Generated Reply Video overlay state
+  const [capturedLastFrame, setCapturedLastFrame] = useState<string | null>(null);
+  const [pausedTimestamp, setPausedTimestamp] = useState<number>(0);
+  const [generatedReplyVideoUrl, setGeneratedReplyVideoUrl] = useState<string | null>(null);
+  const [isLoopPausedForQa, setIsLoopPausedForQa] = useState(false);
+
+  const [showKeyPanel, setShowKeyPanel] = useState(false);
   const [showVideoPanel, setShowVideoPanel] = useState(false);
 
   // Smart Q&A Picker & Gemini Quota state
@@ -122,43 +143,118 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const autoLoopRef = useRef(false);
   const answeringRef = useRef(false);
   const mutedRef = useRef(isMuted);
-  const idleVideoRef = useRef<HTMLVideoElement | null>(null);
-  const talkingVideoRef = useRef<HTMLVideoElement | null>(null);
+  const loopVideoRef = useRef<HTMLVideoElement | null>(null);
+  const replyVideoRef = useRef<HTMLVideoElement | null>(null);
+  const savedLoopTimeRef = useRef<number>(0);
+
+  const activeProductVideoUrl = productVideoMap[currentProduct.sku] || DEFAULT_LOOP_VIDEO;
+  const hasCustomProductVideo = Boolean(productVideoMap[currentProduct.sku]);
 
   useEffect(() => {
     mutedRef.current = isMuted;
   }, [isMuted]);
 
-  const forcePlayVideos = () => {
+  // Hydrate per-SKU local MP4 blobs from IndexedDB on mount
+  useEffect(() => {
+    const skus = products.map(p => p.sku);
+    if (skus.length === 0) return;
+    Promise.all(skus.map(async (sku) => ({ sku, url: await loadLocalVideoBlobUrl(`sku:${sku}`) })))
+      .then((results) => {
+        const restored: Record<string, string> = {};
+        results.forEach(({ sku, url }) => {
+          if (url) restored[sku] = url;
+        });
+        if (Object.keys(restored).length > 0) {
+          setProductVideoMap(prev => {
+            const merged = { ...prev };
+            Object.entries(restored).forEach(([sku, url]) => {
+              if (!merged[sku]) merged[sku] = url;
+            });
+            return merged;
+          });
+        }
+      })
+      .catch(() => {});
+  }, [products.length]);
+
+  // Force autoplay whenever active product or its MP4 changes (fixes React 18 muted autoplay bug)
+  useEffect(() => {
+    savedLoopTimeRef.current = 0;
+    setPausedTimestamp(0);
+    setCapturedLastFrame(null);
+    const el = loopVideoRef.current;
+    if (!el || isLoopPausedForQa) return;
     setVideoError(null);
-    const refs = [idleVideoRef.current, talkingVideoRef.current];
-    let anyBlocked = false;
-    refs.forEach((el) => {
-      if (!el) return;
-      el.defaultMuted = true;
-      el.muted = true;
-      el.playsInline = true;
-      el.play().catch(() => {
-        anyBlocked = true;
-        setVideoNeedsTap(true);
-      });
-    });
-    if (!anyBlocked) setVideoNeedsTap(false);
+    el.defaultMuted = true;
+    el.muted = true;
+    el.playsInline = true;
+    el.load();
+    el.play()
+      .then(() => setVideoNeedsTap(false))
+      .catch(() => setVideoNeedsTap(true));
+  }, [activeProductVideoUrl, currentProduct.sku]);
+
+  const forcePlayLoop = () => {
+    setVideoError(null);
+    const el = loopVideoRef.current;
+    if (!el) return;
+    el.defaultMuted = true;
+    el.muted = true;
+    el.playsInline = true;
+    el.play()
+      .then(() => setVideoNeedsTap(false))
+      .catch(() => setVideoNeedsTap(true));
   };
 
-  useEffect(() => {
-    const refs = [idleVideoRef.current, talkingVideoRef.current];
-    refs.forEach((el) => {
-      if (!el) return;
-      el.defaultMuted = true;
+  // Capture exact current frame from paused product loop <video>
+  const captureLastSceneFromVideo = (): string | null => {
+    const el = loopVideoRef.current;
+    if (!el || el.videoWidth === 0 || el.videoHeight === 0) return null;
+    try {
+      const canvas = document.createElement('canvas');
+      const targetW = Math.min(el.videoWidth, 540);
+      const scale = targetW / el.videoWidth;
+      canvas.width = targetW;
+      canvas.height = Math.round(el.videoHeight * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.85);
+    } catch {
+      // Cross-origin video without CORS headers can't be drawn to canvas; gracefully return null
+      return null;
+    }
+  };
+
+  const pauseLoopAtLastScene = (): string | null => {
+    const el = loopVideoRef.current;
+    if (el) {
+      el.pause();
+      savedLoopTimeRef.current = el.currentTime || 0;
+      setPausedTimestamp(savedLoopTimeRef.current);
+    }
+    setIsLoopPausedForQa(true);
+    const frame = captureLastSceneFromVideo();
+    setCapturedLastFrame(frame);
+    return frame;
+  };
+
+  const resumeLoopFromLastScene = () => {
+    setGeneratedReplyVideoUrl(null);
+    setIsLoopPausedForQa(false);
+    const el = loopVideoRef.current;
+    if (el) {
+      try {
+        if (Number.isFinite(savedLoopTimeRef.current) && savedLoopTimeRef.current > 0 && savedLoopTimeRef.current < (el.duration || 999)) {
+          el.currentTime = savedLoopTimeRef.current;
+        }
+      } catch {
+        // ignore seek error
+      }
       el.muted = true;
-      el.playsInline = true;
-      el.load();
-      el.play()
-        .then(() => setVideoNeedsTap(false))
-        .catch(() => setVideoNeedsTap(true));
-    });
-  }, [videos.idleUrl, videos.talkingUrl, videos.promoUrl]);
+      el.play().catch(() => setVideoNeedsTap(true));
+    }
+  };
 
   const fetchQaStatus = () => {
     fetch('/api/qa-picker/status')
@@ -171,21 +267,6 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
 
   useEffect(() => {
     fetchQaStatus();
-    // Restore user-uploaded MP4 blobs from IndexedDB (persists across refreshes at Rp0)
-    Promise.all([
-      loadLocalVideoBlobUrl('idleUrl'),
-      loadLocalVideoBlobUrl('talkingUrl'),
-      loadLocalVideoBlobUrl('promoUrl')
-    ]).then(([idleBlob, talkingBlob, promoBlob]) => {
-      if (idleBlob || talkingBlob || promoBlob) {
-        setVideos(prev => ({
-          idleUrl: idleBlob || prev.idleUrl,
-          talkingUrl: talkingBlob || prev.talkingUrl,
-          promoUrl: promoBlob || prev.promoUrl
-        }));
-      }
-    }).catch(() => {});
-
     const timer = setInterval(fetchQaStatus, 4000);
     return () => {
       clearInterval(timer);
@@ -194,30 +275,54 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     };
   }, []);
 
-  const persistVideos = (next: AvatarVideos) => {
-    const normalized: AvatarVideos = {
-      idleUrl: normalizeVideoUrl(next.idleUrl),
-      talkingUrl: normalizeVideoUrl(next.talkingUrl),
-      promoUrl: normalizeVideoUrl(next.promoUrl)
-    };
+  const persistProductVideoUrl = (sku: string, rawUrl: string) => {
+    const normalized = normalizeVideoUrl(rawUrl);
     setVideoError(null);
-    setVideos(normalized);
+    setProductVideoMap(prev => {
+      const next = { ...prev };
+      if (normalized) next[sku] = normalized;
+      else delete next[sku];
+
+      try {
+        const persistable: Record<string, string> = {};
+        Object.entries(next).forEach(([k, v]) => {
+          if (v && !v.startsWith('blob:')) persistable[k] = v;
+        });
+        localStorage.setItem(PRODUCT_VIDEOS_STORAGE_KEY, JSON.stringify(persistable));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleLocalProductVideoFile = async (sku: string, file?: File | null) => {
+    if (!file) return;
+    const blobUrl = URL.createObjectURL(file);
+    persistProductVideoUrl(sku, blobUrl);
+    await saveLocalVideoBlob(`sku:${sku}`, file);
+    setQaBanner(`MP4 untuk ${sku} (${file.name}) tersimpan permanen di perangkat (IndexedDB, Rp0). Ganti produk → video otomatis ikut ganti!`);
+  };
+
+  const handleResetAllVideos = async () => {
+    await clearLocalVideoBlobs();
+    setProductVideoMap({});
     try {
-      const toSave: AvatarVideos = {
-        idleUrl: normalized.idleUrl.startsWith('blob:') ? '' : normalized.idleUrl,
-        talkingUrl: normalized.talkingUrl.startsWith('blob:') ? '' : normalized.talkingUrl,
-        promoUrl: normalized.promoUrl.startsWith('blob:') ? '' : normalized.promoUrl
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+      localStorage.removeItem(PRODUCT_VIDEOS_STORAGE_KEY);
     } catch {
       // ignore
     }
+    setQaBanner('Semua slot video produk direset ke default.');
   };
 
-  const handleResetVideos = async () => {
-    await clearLocalVideoBlobs();
-    persistVideos({ ...DEFAULT_VIDEOS });
-    setQaBanner('Kembali ke video bawaan Sari (studio clean loop).');
+  const handleSaveWorkerUrl = (val: string) => {
+    setVideoWorkerUrl(val);
+    try {
+      if (val.trim()) localStorage.setItem(WORKER_URL_STORAGE_KEY, val.trim());
+      else localStorage.removeItem(WORKER_URL_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
   };
 
   const handleSaveLocalGeminiKey = (val: string) => {
@@ -230,28 +335,93 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     }
   };
 
-  const handleLocalVideoFile = async (slot: keyof AvatarVideos, file?: File | null) => {
-    if (!file) return;
-    const blobUrl = URL.createObjectURL(file);
-    persistVideos({ ...videos, [slot]: blobUrl });
-    await saveLocalVideoBlob(slot, file);
-    setQaBanner(`Video ${slot.replace('Url', '').toUpperCase()} (${file.name}) tersimpan permanen di perangkat ini (IndexedDB, Rp0) — aman meski halaman di-refresh.`);
-  };
-
-  const speakText = async (text: string, targetState: 'TALKING' | 'PROMO' = 'TALKING') => {
+  const speakText = async (text: string) => {
     const engine = await liveSpeechPlayer.speak(text, {
       voice: 'id-ID-GadisNeural',
       muted: mutedRef.current,
-      onStart: () => {
-        setIsSpeaking(true);
-        setAvatarState(targetState);
-      },
-      onEnd: () => {
-        setIsSpeaking(false);
-        setAvatarState('IDLE');
-      }
+      onStart: () => setIsSpeaking(true),
+      onEnd: () => setIsSpeaking(false)
     });
     setVoiceEngine(engine);
+  };
+
+  const playGeneratedReplyVideo = (url: string): Promise<void> => {
+    return new Promise((resolve) => {
+      setGeneratedReplyVideoUrl(url);
+      setTimeout(() => {
+        const el = replyVideoRef.current;
+        if (!el) {
+          resolve();
+          return;
+        }
+        el.muted = mutedRef.current;
+        el.onended = () => resolve();
+        el.onerror = () => resolve();
+        el.play().catch(() => resolve());
+      }, 60);
+    });
+  };
+
+  const executeLastSceneReplyFlow = async (winner: { author: string; text: string; category: string }, reply: string, mergedCount: number, aiSource?: string) => {
+    answeringRef.current = true;
+    setIsAnswering(true);
+
+    // 1. STOP/PAUSE Product MP4 Loop tepat di scene terakhir & capture Last Frame
+    const lastFrame = pauseLoopAtLastScene();
+    setCurrentStep(`LAST SCENE PAUSED (${savedLoopTimeRef.current.toFixed(1)}s)`);
+    setSubtitle(reply);
+
+    const entry: StageQuestion = {
+      author: winner.author,
+      question: winner.text,
+      reply,
+      intent: winner.category,
+      mergedCount,
+      aiSource
+    };
+    setActiveQuestion(entry);
+    setHistory(prev => [entry, ...prev].slice(0, 8));
+
+    // 2. Coba generate video lip-sync otomatis dari Last Scene via GPU Worker (jika terpasang)
+    let usedGeneratedVideo = false;
+    try {
+      setIsGeneratingVideo(true);
+      const genRes = await fetch('/api/avatar/generate-reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sku: currentProduct.sku,
+          lastFrameDataUrl: lastFrame,
+          replyText: reply,
+          workerUrl: videoWorkerUrl.trim() || undefined
+        })
+      });
+      const genData = await genRes.json();
+      setIsGeneratingVideo(false);
+
+      if (genData.success && genData.generatedVideoUrl) {
+        usedGeneratedVideo = true;
+        setCurrentStep('PLAYING GENERATED LIP-SYNC MP4');
+        setQaBanner(`Video balasan lip-sync dari Last Scene (${savedLoopTimeRef.current.toFixed(1)}s) selesai dirender GPU Worker!`);
+        await playGeneratedReplyVideo(genData.generatedVideoUrl);
+      } else if (genData.message) {
+        setQaBanner(genData.message);
+      }
+    } catch {
+      setIsGeneratingVideo(false);
+    }
+
+    // 3. Jika belum ada GPU worker (atau fallback), tetap tahan Last Scene + putar suara Neural TTS jawaban Gemini Live
+    if (!usedGeneratedVideo) {
+      setCurrentStep(`ANSWERING ON LAST SCENE (${savedLoopTimeRef.current.toFixed(1)}s)`);
+      await speakText(reply);
+    }
+
+    // 4. Selesai jawab → otomatis lanjutkan Product MP4 Loop tepat dari detik terakhir saat pause!
+    resumeLoopFromLastScene();
+    setCurrentStep(`RESUMED ${currentProduct.sku} LOOP`);
+    answeringRef.current = false;
+    setIsAnswering(false);
   };
 
   const tryAnswerQueuedBestQuestion = async (force: boolean = false): Promise<boolean> => {
@@ -271,38 +441,21 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
       if (data.aiSource) setLastAiSource(data.aiModel ? `${data.aiSource} (${data.aiModel})` : data.aiSource);
 
       if (data.result?.mode === 'VIDEO_LOOP_ONLY') {
-        setCurrentStep('MP4 VIDEO LOOP FALLBACK');
+        setCurrentStep(`${currentProduct.sku} MP4 LOOP SAFE`);
         setActiveQuestion(null);
         setSubtitle(data.result.reason);
-        setQaBanner('Limit gratis harian Gemini mentok → otomatis masuk mode VIDEO LOOP MP4 (Rp0, live tetap jalan lancar).');
-        setAvatarState(videos.promoUrl ? 'PROMO' : 'TALKING');
+        setQaBanner('Limit gratis harian Gemini mentok → otomatis lanjut looping MP4 produk tanpa jeda (Rp0).');
+        resumeLoopFromLastScene();
         return false;
       }
 
       if (data.result?.answered && data.result.winner && data.result.reply) {
-        answeringRef.current = true;
-        setIsAnswering(true);
-        const winner = data.result.winner;
-        const reply = data.result.reply;
-
-        setCurrentStep(`Q&A PICKER • ${winner.category}`);
-        setSubtitle(reply);
-        setQaBanner(data.result.reason);
-
-        const entry: StageQuestion = {
-          author: winner.author,
-          question: winner.text,
-          reply,
-          intent: winner.category,
-          mergedCount: data.result.mergedDuplicates,
-          aiSource: data.aiSource
-        };
-        setActiveQuestion(entry);
-        setHistory(prev => [entry, ...prev].slice(0, 8));
-
-        await speakText(reply, 'TALKING');
-        answeringRef.current = false;
-        setIsAnswering(false);
+        await executeLastSceneReplyFlow(
+          data.result.winner,
+          data.result.reply,
+          data.result.mergedDuplicates || 0,
+          data.aiSource
+        );
         return true;
       }
 
@@ -321,38 +474,37 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const runSingleSellingStep = async () => {
     if (answeringRef.current) return;
 
-    // 1. If Smart Q&A has a worthy question ready (and cooldown passed), answer 1 selected question first
     if (qaStatus?.pendingCount > 0 && qaStatus?.config?.enabled) {
       const answered = await tryAnswerQueuedBestQuestion(false);
       if (answered) return;
     }
 
-    // 2. If in VIDEO_LOOP_ONLY quota fallback, loop selling MP4 smoothly without calling Gemini
     if (qaStatus?.activeAiMode === 'VIDEO_LOOP_ONLY') {
-      setCurrentStep('MP4 VIDEO LOOP (QUOTA SAFE)');
+      setCurrentStep(`${currentProduct.sku} MP4 LOOP (QUOTA SAFE)`);
       setActiveQuestion(null);
-      setAvatarState(videos.promoUrl ? 'PROMO' : 'TALKING');
-      setSubtitle('Mode Hemat Kuota Aktif: AI sedang memutar loop video MP4 promo produk secara otomatis (0 biaya API).');
+      setSubtitle(`Mode Hemat Kuota Aktif: memutar MP4 produk ${currentProduct.title} secara terus-menerus (Rp0).`);
       await new Promise(resolve => setTimeout(resolve, 4500));
       return;
     }
 
-    // 3. Normal zero-cost monologue step from authoritative Product DB
     try {
       const res = await fetch('/api/selling-loop/step', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ skipDelay: true })
+        body: JSON.stringify({ skipDelay: true, forceSku: currentProduct.sku })
       });
       const data = await res.json();
       if (data.success && data.result) {
-        const stepName: string = data.result.stepName;
-        const spoken: string = data.result.spokenText;
-        const videoState = stepName === 'PROMO' || stepName === 'CTA' ? 'PROMO' : 'TALKING';
-        setCurrentStep(`${data.result.sku} • ${stepName}`);
+        // Sync active product if selling loop rotated to next SKU
+        const nextSku = data.result.sku;
+        const matched = products.find(p => p.sku === nextSku);
+        if (matched && matched.sku !== currentProduct.sku) {
+          onSelectProduct(matched);
+        }
+        setCurrentStep(`${data.result.sku} • ${data.result.stepName}`);
         setActiveQuestion(null);
-        setSubtitle(spoken);
-        await speakText(spoken, videoState);
+        setSubtitle(data.result.spokenText);
+        await speakText(data.result.spokenText);
       }
     } catch (err) {
       console.error('[BroadcastStage] Step error:', err);
@@ -365,15 +517,13 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
       setIsAutoLoop(false);
       liveSpeechPlayer.stop();
       setIsSpeaking(false);
-      setAvatarState('IDLE');
+      resumeLoopFromLastScene();
       return;
     }
 
     autoLoopRef.current = true;
     setIsAutoLoop(true);
-    if (!session.isLive) {
-      onStartLive();
-    }
+    if (!session.isLive) onStartLive();
 
     while (autoLoopRef.current) {
       if (!answeringRef.current) {
@@ -390,7 +540,6 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     if (!q) return;
 
     setViewerInput('');
-    // Enqueue into Smart Q&A Picker, then immediately evaluate (or enter VIDEO_LOOP_ONLY if quota hit)
     try {
       const enq = await fetch('/api/qa-picker/enqueue', {
         method: 'POST',
@@ -425,7 +574,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
       if (data.status) setQaStatus({ success: true, ...data.status });
       if (data.result) {
         setQaBanner(
-          `8 chat masuk → ${data.result.filteredSpam} spam dibuang, ${data.result.accepted} lolos antrean. Memilih 1 pertanyaan skor tertinggi...`
+          `8 chat masuk → ${data.result.filteredSpam} spam dibuang, ${data.result.accepted} lolos. Pause MP4 di Last Scene & menjawab Top 1...`
         );
       }
       liveSpeechPlayer.stop();
@@ -448,12 +597,11 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
       if (nextExhausted) {
         liveSpeechPlayer.stop();
         setIsSpeaking(false);
-        setAvatarState(videos.promoUrl ? 'PROMO' : 'TALKING');
-        setCurrentStep('MP4 VIDEO LOOP FALLBACK');
-        setSubtitle('Limit gratis harian Gemini mentok → otomatis lanjut looping video MP4 AI Host (Rp0, tanpa error).');
-        setQaBanner('Simulasi Limit Harian Mentok AKTIF: Q&A dijeda & video AI MP4 terus looping gratis.');
+        resumeLoopFromLastScene();
+        setCurrentStep(`${currentProduct.sku} MP4 LOOP FALLBACK`);
+        setSubtitle('Limit gratis harian Gemini mentok → otomatis lanjut looping MP4 produk tanpa error (Rp0).');
+        setQaBanner('Simulasi Limit Harian Mentok AKTIF: Q&A dijeda & video MP4 produk terus looping gratis.');
       } else {
-        setAvatarState('IDLE');
         setQaBanner('Kuota gratis kembali normal — Smart Q&A Picker aktif kembali.');
       }
     } catch {
@@ -475,14 +623,6 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     }
   };
 
-  // Resolve active video URL based on current avatar state
-  const activeVideoUrl =
-    avatarState === 'PROMO'
-      ? (videos.promoUrl || videos.talkingUrl || videos.idleUrl)
-      : avatarState === 'TALKING'
-        ? (videos.talkingUrl || videos.idleUrl)
-        : (videos.idleUrl || videos.talkingUrl);
-
   const isVideoLoopOnly = qaStatus?.activeAiMode === 'VIDEO_LOOP_ONLY';
   const quickQuestions = [
     'Harganya berapa kak?',
@@ -498,28 +638,14 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
         <div>
           <h2 className="text-base sm:text-lg font-bold text-slate-100 flex items-center gap-2">
             <Radio className="w-5 h-5 text-red-500 animate-pulse" />
-            <span>Web Live Stage — Video Avatar + Smart Q&A (Rp0)</span>
+            <span>Live Stage — Per-Product MP4 + Last-Scene Auto Reply</span>
           </h2>
           <p className="text-xs text-slate-400">
-            Dual-State Video MP4 (Idle/Talking/Promo) + Smart Q&A Picker + otomatis fallback ke Loop MP4 jika kuota harian Gemini mentok.
+            Ganti produk → MP4 otomatis ikut berganti. Ada pertanyaan → MP4 pause & capture Last Scene → jawab (GPU Lip-Sync / Audio Gemini Live) → lanjut tepat dari detik terakhir!
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => setShowKeyPanel(!showKeyPanel)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
-              localGeminiKey || qaStatus?.geminiQuota?.configured
-                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
-                : showKeyPanel
-                  ? 'bg-cyan-500 text-slate-950 border-cyan-400'
-                  : 'bg-slate-900 text-amber-300 border-slate-700 hover:bg-slate-800'
-            }`}
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>{localGeminiKey || qaStatus?.geminiQuota?.configured ? 'Gemini Key Ready' : 'Pasang Gemini Key'}</span>
-          </button>
-
           <button
             onClick={() => setShowVideoPanel(!showVideoPanel)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
@@ -529,7 +655,19 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
             }`}
           >
             <Film className="w-3.5 h-3.5" />
-            <span>Video MP4 Avatar</span>
+            <span>Upload MP4 per Produk & GPU Worker</span>
+          </button>
+
+          <button
+            onClick={() => setShowKeyPanel(!showKeyPanel)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+              localGeminiKey || qaStatus?.geminiQuota?.configured
+                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                : 'bg-slate-900 text-amber-300 border-slate-700'
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>{localGeminiKey || qaStatus?.geminiQuota?.configured ? 'Gemini Live ON' : 'Gemini Key'}</span>
           </button>
 
           <div className="flex bg-slate-900 border border-slate-700 rounded-lg p-0.5 text-xs">
@@ -571,17 +709,19 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
         </div>
       </div>
 
-      {/* Collapsible Gemini Free-Tier Key Panel (Browser-local only, sent over HTTPS header) */}
+      {/* Collapsible Gemini Key Panel */}
       {showKeyPanel && (
-        <div className="bg-[#111827] border border-emerald-500/30 rounded-2xl p-4 sm:p-5 space-y-2.5">
+        <div className="bg-[#111827] border border-emerald-500/30 rounded-2xl p-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-xs font-bold text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
                 <KeyRound className="w-4 h-4" />
-                <span>Gemini Free-Tier API Key (Langsung Hidup di Browser Ini)</span>
+                <span>Status Gemini Live ({qaStatus?.geminiQuota?.configured ? 'Aktif dari Server Vercel' : 'Opsional Browser Key'})</span>
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                Disimpan lokal di browser HP/PC ini saja (tidak disimpan di GitHub) & dikirim lewat HTTPS header untuk mengaktifkan model cepat <span className="font-mono text-cyan-300">gemini-flash-lite-latest</span>. Untuk permanen semua device, pasang juga di Vercel Env <span className="font-mono text-slate-300">GEMINI_API_KEY</span>.
+                {qaStatus?.geminiQuota?.configured
+                  ? 'GEMINI_API_KEY sudah aktif permanen di Server Vercel (semua HP/PC otomatis tersambung).'
+                  : 'Paste Gemini API Key di sini untuk tes lokal di browser ini, atau pasang di Vercel Environment Variables.'}
               </p>
             </div>
             <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">
@@ -593,13 +733,13 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
               type="password"
               value={localGeminiKey}
               onChange={(e) => handleSaveLocalGeminiKey(e.target.value)}
-              placeholder="Paste Gemini API Key gratis dari Google AI Studio..."
-              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono focus:outline-none focus:border-emerald-500"
+              placeholder="Opsional override Gemini API Key..."
+              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono"
             />
             {localGeminiKey && (
               <button
                 onClick={() => handleSaveLocalGeminiKey('')}
-                className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-rose-300 border border-slate-700"
+                className="px-3 py-2 rounded-lg bg-slate-800 text-xs text-rose-300 border border-slate-700"
               >
                 Hapus
               </button>
@@ -608,69 +748,144 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
         </div>
       )}
 
-      {/* Collapsible Avatar Video Studio (MP4 URL or Local File Upload) */}
+      {/* Collapsible Per-Product MP4 Studio + GPU Last-Scene Worker */}
       {showVideoPanel && (
-        <div className="bg-[#111827] border border-cyan-500/30 rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="bg-[#111827] border border-cyan-500/30 rounded-2xl p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-xs font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
                 <Film className="w-4 h-4" />
-                <span>Avatar Video Studio (Idle / Talking / Promo MP4)</span>
+                <span>Per-Product MP4 Library (Auto-Switch Saat Ganti Produk)</span>
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                Paste URL MP4 (Supabase Storage / Cloudinary Free) atau pilih langsung file MP4 dari HP/PC — 0 biaya server, otomatis ganti state saat AI berbicara.
+                Pilih file MP4 langsung dari HP/PC (tersimpan di IndexedDB gratis) ATAU paste URL direct MP4 dari <strong>Cloudinary Free / Supabase Storage Free</strong> agar sinkron di semua device.
               </p>
             </div>
             <button
-              onClick={handleResetVideos}
+              onClick={handleResetAllVideos}
               className="text-[11px] px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
             >
-              Reset ke Video Bawaan Sari
+              Reset Semua Slot
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {[
-              { key: 'idleUrl' as const, label: '1. Idle Loop (Saat Jeda)', placeholder: '/sari-idle.mp4 atau https://...' },
-              { key: 'talkingUrl' as const, label: '2. Talking Loop (Saat AI Jawab)', placeholder: '/sari-talking.mp4 atau https://...' },
-              { key: 'promoUrl' as const, label: '3. Promo / CTA Loop (Opsional)', placeholder: '/sari-talking.mp4 atau https://...' }
-            ].map((slot) => (
-              <div key={slot.key} className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-200">{slot.label}</span>
-                  {videos[slot.key] && (
-                    <span className="text-[10px] font-mono text-emerald-400">
-                      {videos[slot.key].startsWith('/sari-') ? 'DEFAULT MP4' : 'CUSTOM'}
+          {/* Per-SKU MP4 Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+            {products.map((prod) => {
+              const url = productVideoMap[prod.sku] || '';
+              const isSelected = prod.sku === currentProduct.sku;
+              return (
+                <div
+                  key={prod.sku}
+                  className={`p-3 rounded-xl border space-y-2 ${
+                    isSelected
+                      ? 'bg-cyan-950/30 border-cyan-500/50'
+                      : 'bg-slate-900/70 border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 text-xs">
+                    <span className="font-bold text-slate-100 truncate">{prod.sku}</span>
+                    <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                      url ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'
+                    }`}>
+                      {url ? (url.startsWith('blob:') ? 'LOCAL MP4' : 'CLOUD URL') : 'DEFAULT'}
                     </span>
-                  )}
-                </div>
-                <input
-                  type="text"
-                  value={videos[slot.key].startsWith('blob:') ? '' : videos[slot.key]}
-                  onChange={(e) => persistVideos({ ...videos, [slot.key]: e.target.value })}
-                  placeholder={slot.placeholder}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
-                />
-                <label className="flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-semibold cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Pilih Video dari HP/PC</span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate">{prod.title}</div>
                   <input
-                    type="file"
-                    accept="video/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      handleLocalVideoFile(slot.key, e.target.files?.[0]);
-                      e.target.value = '';
-                    }}
+                    type="text"
+                    value={url.startsWith('blob:') ? '' : url}
+                    onChange={(e) => persistProductVideoUrl(prod.sku, e.target.value)}
+                    placeholder="https://res.cloudinary.com/.../sku.mp4"
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200"
                   />
-                </label>
+                  <div className="flex gap-1.5">
+                    <label className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-semibold cursor-pointer">
+                      <Upload className="w-3 h-3" />
+                      <span>Pilih MP4</span>
+                      <input
+                        type="file"
+                        accept="video/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          handleLocalProductVideoFile(prod.sku, e.target.files?.[0]);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {!isSelected && (
+                      <button
+                        onClick={() => onSelectProduct(prod)}
+                        className="px-2 py-1.5 rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold"
+                      >
+                        Pakai
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Optional GPU Last-Scene Lip-Sync Worker URL */}
+          <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-300">
+                <Cpu className="w-4 h-4" />
+                <span>GPU Last-Scene Video Generator Worker (Opsional — SadTalker / MuseTalk / Cue Studio RTX 4000 / HuggingFace Free)</span>
               </div>
-            ))}
+              <span className="text-[10px] font-mono text-slate-400">
+                {videoWorkerUrl ? 'WORKER CONNECTED' : 'FALLBACK: LAST-SCENE + AUDIO TTS'}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Saat ada pertanyaan, backend mengirim <span className="font-mono text-slate-300">{'{ lastFrameDataUrl, audioBase64, replyText }'}</span> ke URL ini untuk merender video lip-sync persis dari frame terakhir saat MP4 berhenti. Jika kosong, tetap jalan mulus menahan Last Scene + suara Gemini Live.
+            </p>
+            <input
+              type="text"
+              value={videoWorkerUrl}
+              onChange={(e) => handleSaveWorkerUrl(e.target.value)}
+              placeholder="https://worker-gpu-kamu.trycloudflare.com/generate-reply (opsional)"
+              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono"
+            />
           </div>
         </div>
       )}
 
-      {/* Status Notice Banner */}
+      {/* Quick Per-Product Auto-Switch Strip */}
+      <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-3 flex flex-wrap items-center gap-2">
+        <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1.5 px-1">
+          <Package className="w-3.5 h-3.5 text-cyan-400" />
+          <span>Ganti Produk (Auto-Switch MP4):</span>
+        </span>
+        {products.map((prod) => {
+          const active = prod.sku === currentProduct.sku;
+          const hasCustom = Boolean(productVideoMap[prod.sku]);
+          return (
+            <button
+              key={prod.sku}
+              onClick={() => {
+                onSelectProduct(prod);
+                setCurrentStep(`${prod.sku} MP4 ACTIVE`);
+                setQaBanner(`Pindah ke ${prod.title} (${prod.sku}) → otomatis memilih MP4 ${hasCustom ? 'khusus produk ini' : 'default'}.`);
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all flex items-center gap-1.5 ${
+                active
+                  ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow'
+                  : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
+              }`}
+            >
+              <span>{prod.sku}</span>
+              <span className="hidden sm:inline font-normal opacity-80">• {prod.title.split('–')[0].trim()}</span>
+              {hasCustom && (
+                <span className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-slate-950' : 'bg-emerald-400'}`} />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Banners */}
       {qaBanner && (
         <div className="p-3 rounded-xl bg-cyan-950/40 border border-cyan-500/30 text-xs text-cyan-200 flex items-center justify-between gap-2">
           <span>{qaBanner}</span>
@@ -680,89 +895,72 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
         </div>
       )}
 
-      {/* Video Error Notice */}
       {videoError && (
         <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-xs text-rose-200 flex items-center justify-between gap-2">
           <span>{videoError}</span>
           <button
-            onClick={() => persistVideos({ ...DEFAULT_VIDEOS })}
-            className="px-2.5 py-1 rounded bg-rose-800/80 hover:bg-rose-700 text-white text-[11px] shrink-0"
+            onClick={() => persistProductVideoUrl(currentProduct.sku, '')}
+            className="px-2.5 py-1 rounded bg-rose-800/80 text-white text-[11px] shrink-0"
           >
-            Pakai Video Default
+            Pakai Default
           </button>
         </div>
       )}
 
       {/* Main Grid: Stage + Live Controls */}
       <div className="grid grid-cols-12 gap-6 items-start">
-        {/* LEFT: Dual-State Zero-Flicker Crossfade Video Avatar Canvas */}
+        {/* LEFT: Per-Product MP4 Loop + Last-Scene Pause + Generated Reply Video Overlay */}
         <div className="col-span-12 lg:col-span-5 flex justify-center">
           <div
-            onClick={forcePlayVideos}
+            onClick={forcePlayLoop}
             className={`relative w-full overflow-hidden rounded-2xl border-2 bg-slate-950 shadow-2xl transition-all cursor-pointer ${
-              isVideoLoopOnly
+              isLoopPausedForQa
                 ? 'border-amber-400 shadow-amber-500/20'
                 : isSpeaking
                   ? 'border-cyan-400 shadow-cyan-500/20'
                   : 'border-[#1E293B]'
             } ${aspect === '9:16' ? 'max-w-[380px] aspect-[9/16]' : 'aspect-video'}`}
           >
-            {/* Layer 1: Idle Video Loop */}
+            {/* Primary Per-Product Looping MP4 */}
             <video
-              ref={idleVideoRef}
-              src={videos.idleUrl || DEFAULT_VIDEOS.idleUrl}
+              ref={loopVideoRef}
+              src={activeProductVideoUrl}
+              crossOrigin={supportsAnonymousCors(activeProductVideoUrl) ? 'anonymous' : undefined}
               autoPlay
               loop
               muted
               playsInline
               preload="auto"
               onCanPlay={(e) => {
+                if (isLoopPausedForQa) return;
                 const el = e.currentTarget;
                 el.muted = true;
                 el.play().then(() => setVideoNeedsTap(false)).catch(() => setVideoNeedsTap(true));
               }}
               onError={() =>
-                setVideoError('Gagal memutar URL video Idle (pastikan link MP4 langsung / bukan halaman Google Drive, atau pilih file dari HP/PC).')
+                setVideoError(`Gagal memutar video untuk ${currentProduct.sku}. Pastikan link adalah file .mp4 langsung (Cloudinary / Supabase Storage) atau pilih file dari HP/PC.`)
               }
-              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
-                avatarState === 'IDLE' ? 'opacity-100' : 'opacity-0'
-              }`}
+              className="absolute inset-0 w-full h-full object-cover"
             />
 
-            {/* Layer 2: Talking / Promo Video Loop (instant zero-flicker crossfade) */}
-            <video
-              ref={talkingVideoRef}
-              src={
-                avatarState === 'PROMO'
-                  ? (videos.promoUrl || videos.talkingUrl || DEFAULT_VIDEOS.talkingUrl)
-                  : (videos.talkingUrl || DEFAULT_VIDEOS.talkingUrl)
-              }
-              autoPlay
-              loop
-              muted
-              playsInline
-              preload="auto"
-              onCanPlay={(e) => {
-                const el = e.currentTarget;
-                el.muted = true;
-                el.play().then(() => setVideoNeedsTap(false)).catch(() => setVideoNeedsTap(true));
-              }}
-              onError={() =>
-                setVideoError('Gagal memutar URL video Talking/Promo (pastikan format H.264 MP4 / pilih file langsung dari HP/PC).')
-              }
-              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
-                avatarState !== 'IDLE' ? 'opacity-100' : 'opacity-0'
-              }`}
-            />
+            {/* Generated Last-Scene Lip-Sync Reply MP4 Overlay (when GPU worker returns a rendered MP4) */}
+            {generatedReplyVideoUrl && (
+              <video
+                ref={replyVideoRef}
+                src={generatedReplyVideoUrl}
+                playsInline
+                className="absolute inset-0 z-10 w-full h-full object-cover"
+              />
+            )}
 
-            {/* Tap-to-Play Overlay if Mobile Browser Battery-Saver Blocked Autoplay */}
-            {videoNeedsTap && (
+            {/* Tap-to-Play Overlay if Mobile Browser Blocked Autoplay */}
+            {videoNeedsTap && !isLoopPausedForQa && (
               <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/45 backdrop-blur-[2px]">
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    forcePlayVideos();
+                    forcePlayLoop();
                   }}
                   className="flex items-center gap-2 px-5 py-3 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm shadow-xl"
                 >
@@ -773,10 +971,10 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
             )}
 
             {/* Gradient Overlay */}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/50 pointer-events-none" />
+            <div className="absolute inset-0 z-10 bg-gradient-to-t from-black/90 via-black/20 to-black/50 pointer-events-none" />
 
-            {/* Top Live Badges */}
-            <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
+            {/* Top Badges */}
+            <div className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="px-2.5 py-1 rounded-full bg-red-600 text-white text-[11px] font-bold flex items-center gap-1.5 shadow">
                   <span className="w-2 h-2 rounded-full bg-white animate-ping" />
@@ -786,53 +984,53 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                   {currentStep}
                 </span>
               </div>
-              <span className={`px-2 py-1 rounded-full bg-black/60 backdrop-blur border text-[10px] font-mono ${
-                isVideoLoopOnly
-                  ? 'border-amber-400/50 text-amber-300'
-                  : 'border-white/10 text-emerald-300'
-              }`}>
-                MP4:{avatarState}
+              <span className="px-2 py-1 rounded-full bg-black/60 backdrop-blur border border-white/10 text-[10px] font-mono text-emerald-300">
+                {hasCustomProductVideo ? `MP4:${currentProduct.sku}` : 'MP4:DEFAULT'}
               </span>
             </div>
 
-            {/* Speaking Waveform / Video Loop Badge */}
-            {(isSpeaking || isVideoLoopOnly) && (
-              <div className={`absolute top-14 left-3 flex items-end gap-1 px-2.5 py-1.5 rounded-lg backdrop-blur border ${
-                isVideoLoopOnly
-                  ? 'bg-amber-500/20 border-amber-400/40'
-                  : 'bg-cyan-500/20 border-cyan-400/40'
-              }`}>
-                <Sparkles className={`w-3.5 h-3.5 mr-1 ${isVideoLoopOnly ? 'text-amber-300' : 'text-cyan-300'}`} />
-                {[12, 20, 14, 24, 16, 22, 10].map((h, i) => (
-                  <span
-                    key={i}
-                    style={{ height: `${h}px`, animationDelay: `${i * 90}ms` }}
-                    className={`w-1 rounded-full animate-pulse ${isVideoLoopOnly ? 'bg-amber-300' : 'bg-cyan-300'}`}
+            {/* Last-Scene Capture / Speaking / GPU Rendering Indicator */}
+            {(isLoopPausedForQa || isSpeaking || isGeneratingVideo) && (
+              <div className="absolute top-14 left-3 z-20 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-black/70 backdrop-blur border border-cyan-400/40">
+                {capturedLastFrame && isLoopPausedForQa && (
+                  <img
+                    src={capturedLastFrame}
+                    alt="Last Scene"
+                    className="w-6 h-8 rounded object-cover border border-amber-400"
                   />
-                ))}
-                <span className={`text-[10px] font-mono ml-1 ${isVideoLoopOnly ? 'text-amber-200' : 'text-cyan-200'}`}>
-                  {isVideoLoopOnly ? 'MP4 LOOP SAFE' : `SPEAKING (${voiceEngine})`}
-                </span>
+                )}
+                <div className="text-[10px] font-mono">
+                  <div className="text-amber-300 flex items-center gap-1">
+                    <Camera className="w-3 h-3" />
+                    <span>
+                      {isGeneratingVideo
+                        ? 'RENDERING LAST-SCENE VIDEO...'
+                        : isLoopPausedForQa
+                          ? `PAUSED @ ${pausedTimestamp.toFixed(1)}s (LAST SCENE)`
+                          : `SPEAKING (${voiceEngine})`}
+                    </span>
+                  </div>
+                </div>
               </div>
             )}
 
             {/* Active Viewer Question Popup */}
             {activeQuestion && (
-              <div className="absolute bottom-40 left-3 right-3 bg-amber-500/20 backdrop-blur-md border border-amber-400/40 rounded-xl p-2.5 text-xs">
+              <div className="absolute bottom-40 left-3 right-3 z-20 bg-amber-500/20 backdrop-blur-md border border-amber-400/40 rounded-xl p-2.5 text-xs">
                 <div className="flex items-center justify-between text-[10px] font-mono text-amber-300 uppercase">
                   <span>Menjawab {activeQuestion.author}</span>
                   {activeQuestion.mergedCount && activeQuestion.mergedCount > 0 ? (
                     <span>+{activeQuestion.mergedCount} chat serupa digabung</span>
                   ) : (
-                    <span>{activeQuestion.intent}</span>
+                    <span>{activeQuestion.aiSource || activeQuestion.intent}</span>
                   )}
                 </div>
                 <div className="text-white font-medium mt-0.5">"{activeQuestion.question}"</div>
               </div>
             )}
 
-            {/* Live Subtitle + Pinned Product */}
-            <div className="absolute bottom-3 left-3 right-3 space-y-2.5">
+            {/* Subtitle + Pinned Product */}
+            <div className="absolute bottom-3 left-3 right-3 z-20 space-y-2.5">
               <div className="bg-black/75 backdrop-blur-md border border-white/10 rounded-xl p-3">
                 <p className="text-xs sm:text-sm text-slate-100 leading-relaxed font-medium">
                   "{subtitle}"
@@ -866,9 +1064,9 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
           </div>
         </div>
 
-        {/* RIGHT: Controls + Smart Q&A Picker + Quota Fallback */}
+        {/* RIGHT: Controls + Smart Q&A Picker + Manual Q&A */}
         <div className="col-span-12 lg:col-span-7 space-y-4">
-          {/* 1. Broadcast Playback Controls */}
+          {/* 1. Broadcast Controls */}
           <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-4 sm:p-5 space-y-3">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
@@ -879,7 +1077,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                   ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
                   : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
               }`}>
-                MODE: {qaStatus?.activeAiMode || 'LOCAL_RAG_FALLBACK'}
+                MODE: {qaStatus?.activeAiMode || 'GEMINI_FREE_TIER'}
               </span>
             </div>
 
@@ -919,7 +1117,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
             </div>
           </div>
 
-          {/* 2. Smart Q&A Picker & Gemini Free-Tier Quota Guardrail */}
+          {/* 2. Smart Q&A Picker & Quota Guardrail */}
           <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-cyan-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -931,7 +1129,6 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
               </span>
             </div>
 
-            {/* Stats Row */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
               <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
                 <div className="text-base font-bold font-mono text-cyan-400">{qaStatus?.pendingCount ?? 0}</div>
@@ -953,7 +1150,6 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
               </div>
             </div>
 
-            {/* Config Controls: Cooldown + Fallback Mode */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between gap-2">
                 <span className="text-slate-300">Jawab 1 chat tiap:</span>
@@ -976,13 +1172,12 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                   onChange={(e) => handleUpdateQaConfig({ quotaFallbackMode: e.target.value })}
                   className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-emerald-300"
                 >
-                  <option value="VIDEO_LOOP_ONLY">Loop MP4 AI (Rp0)</option>
+                  <option value="VIDEO_LOOP_ONLY">Loop MP4 Produk (Rp0)</option>
                   <option value="RAG_CACHE_FALLBACK">Cache RAG Lokal (Rp0)</option>
                 </select>
               </div>
             </div>
 
-            {/* Action Buttons: Simulate Burst & Test Limit Mentok */}
             <div className="flex flex-wrap gap-2">
               <button
                 onClick={handleSimulateBurst}
@@ -990,7 +1185,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30"
               >
                 <Zap className="w-3.5 h-3.5" />
-                <span>Simulasi Banjir 8 Chat (Filter & Jawab Top 1)</span>
+                <span>Simulasi Banjir 8 Chat (Pause → Jawab → Resume)</span>
               </button>
 
               <button
@@ -1015,11 +1210,11 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
           <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-4 sm:p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-                Tes Pertanyaan Manual
+                Tanya AI Sekarang (Pause MP4 → Last Scene → Jawab → Resume)
               </h3>
               <span className="flex items-center gap-1 text-[11px] text-emerald-400">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>BPOM & Fact Grounded</span>
+                <span>Gemini Live + BPOM</span>
               </span>
             </div>
 
@@ -1048,7 +1243,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                 type="text"
                 value={viewerInput}
                 onChange={(e) => setViewerInput(e.target.value)}
-                placeholder="Ketik pertanyaan viewer (AI langsung jawab bersuara)..."
+                placeholder="Ketik pertanyaan viewer (MP4 stop di last scene & AI jawab)..."
                 className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
               />
               <button
@@ -1067,7 +1262,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                   <div key={idx} className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-xs space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-amber-300">{item.author}: "{item.question}"</span>
-                      <span className="text-[10px] font-mono text-cyan-400 shrink-0">{item.intent}</span>
+                      <span className="text-[10px] font-mono text-cyan-400 shrink-0">{item.aiSource || item.intent}</span>
                     </div>
                     <p className="text-slate-300 leading-relaxed">Sari: "{item.reply}"</p>
                   </div>
