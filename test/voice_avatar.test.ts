@@ -131,20 +131,40 @@ test('5. Speech Interruption and SpeechResumeContext Saving', async () => {
   assert.strictEqual(db.speechResumeContext?.scriptBlockId, 'sb-5');
 });
 
-test('6. Configuration-Driven Provider Switching', () => {
-  assert.strictEqual(ttsProviderFactory.getCurrentProviderMode(), 'MOCK');
-  ttsProviderFactory.setProvider('EXTERNAL');
-  assert.strictEqual(ttsProviderFactory.getCurrentProviderMode(), 'EXTERNAL');
-  assert.strictEqual(ttsProviderFactory.getProvider().providerName, 'EXTERNAL');
+test('6. Configuration-Driven Provider Switching & Free-Only Safety', () => {
+  const prevFreeOnly = process.env.FREE_ONLY_MODE;
+  try {
+    delete process.env.FREE_ONLY_MODE;
+    assert.strictEqual(ttsProviderFactory.getCurrentProviderMode(), 'MOCK');
+    ttsProviderFactory.setProvider('EXTERNAL');
+    assert.strictEqual(ttsProviderFactory.getCurrentProviderMode(), 'MOCK');
+    assert.strictEqual(ttsProviderFactory.getProvider().providerName, 'MOCK');
 
-  // Reset to MOCK
-  ttsProviderFactory.setProvider('MOCK');
-  assert.strictEqual(ttsProviderFactory.getProvider().providerName, 'MOCK');
+    avatarProviderFactory.setProvider('EXTERNAL');
+    assert.strictEqual(avatarProviderFactory.getCurrentProviderMode(), 'MOCK');
+    assert.strictEqual(avatarProviderFactory.getProvider().providerName, 'MOCK');
 
-  assert.strictEqual(avatarProviderFactory.getCurrentProviderMode(), 'MOCK');
-  avatarProviderFactory.setProvider('EXTERNAL');
-  assert.strictEqual(avatarProviderFactory.getProvider().providerName, 'EXTERNAL');
-  avatarProviderFactory.setProvider('MOCK');
+    process.env.FREE_ONLY_MODE = 'false';
+    ttsProviderFactory.setProvider('EXTERNAL');
+    assert.strictEqual(ttsProviderFactory.getCurrentProviderMode(), 'EXTERNAL');
+    assert.strictEqual(ttsProviderFactory.getProvider().providerName, 'EXTERNAL');
+
+    // Reset to MOCK
+    ttsProviderFactory.setProvider('MOCK');
+    assert.strictEqual(ttsProviderFactory.getProvider().providerName, 'MOCK');
+
+    avatarProviderFactory.setProvider('EXTERNAL');
+    assert.strictEqual(avatarProviderFactory.getProvider().providerName, 'EXTERNAL');
+    avatarProviderFactory.setProvider('MOCK');
+  } finally {
+    if (prevFreeOnly === undefined) {
+      delete process.env.FREE_ONLY_MODE;
+    } else {
+      process.env.FREE_ONLY_MODE = prevFreeOnly;
+    }
+    ttsProviderFactory.setProvider('MOCK');
+    avatarProviderFactory.setProvider('MOCK');
+  }
 });
 
 test('7. Operator Controls: Take Over, Pause, and Return to AI', async () => {
