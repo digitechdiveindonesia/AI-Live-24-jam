@@ -452,3 +452,70 @@ test('21. Safe Failover When Underlying Infrastructure Fails', async () => {
   // System failed safely without throwing or hanging
   cloudRuntimeController.setRuntimeProvider(prev);
 });
+
+test('22. Automated Scheduled Lifecycle - Automatically Starts Live Runtime Inside Window', async () => {
+  await cloudRuntimeController.stopRuntime({ force: true });
+  assert.equal(cloudRuntimeController.getRuntimeStatus().status, 'OFF');
+
+  // Simulate time: Monday 14:00 WIB (inside default 10:00-20:00 window)
+  // Monday 2026-10-05 14:00 WIB = 07:00 UTC
+  const insideTime = new Date('2026-10-05T07:00:00.000Z');
+
+  const evalRes = await cloudRuntimeController.evaluateScheduledLifecycle(insideTime);
+  assert.equal(evalRes.action, 'START');
+  assert.equal(evalRes.status, 'RUNNING');
+  assert.equal(cloudRuntimeController.getRuntimeStatus().status, 'RUNNING');
+});
+
+test('23. Automated Scheduled Lifecycle - Automatically Scales to Zero Compute Outside Window', async () => {
+  // Runtime is currently RUNNING
+  assert.equal(cloudRuntimeController.getRuntimeStatus().status, 'RUNNING');
+
+  // Simulate time: Monday 18:00 WIB (between Window 1 12:00-16:00 and Window 2 20:00-00:00 -> Scale to Zero)
+  // Monday 2026-10-05 18:00 WIB = 11:00 UTC
+  const outsideTime = new Date('2026-10-05T11:00:00.000Z');
+
+  const evalRes = await cloudRuntimeController.evaluateScheduledLifecycle(outsideTime);
+  assert.equal(evalRes.action, 'STOP');
+  assert.equal(evalRes.status, 'OFF');
+  assert.equal(cloudRuntimeController.getRuntimeStatus().status, 'OFF');
+});
+
+test('24. Automated Scheduled Lifecycle - Idempotent When Already In State', async () => {
+  // Already stopped/scaled to zero between windows at 18:00 WIB
+  const outsideTime = new Date('2026-10-05T11:00:00.000Z');
+  const evalRes1 = await cloudRuntimeController.evaluateScheduledLifecycle(outsideTime);
+  assert.equal(evalRes1.action, 'NONE');
+  assert.equal(evalRes1.status, 'OFF');
+
+  // Now start and test idempotency inside Window 1 (14:00 WIB)
+  const insideTime = new Date('2026-10-05T07:00:00.000Z');
+  await cloudRuntimeController.evaluateScheduledLifecycle(insideTime);
+  const evalRes2 = await cloudRuntimeController.evaluateScheduledLifecycle(insideTime);
+  assert.equal(evalRes2.action, 'NONE');
+  assert.equal(evalRes2.status, 'RUNNING');
+});
+
+test('25. Dual Scheduled Windows - Window 2 Evening (20:00 - 00:00) and Midnight Scale-to-Zero', async () => {
+  await cloudRuntimeController.stopRuntime({ force: true });
+  assert.equal(cloudRuntimeController.getRuntimeStatus().status, 'OFF');
+
+  // 1. Inside Window 2 at 21:30 WIB (14:30 UTC) -> should start
+  const insideWindow2 = new Date('2026-10-05T14:30:00.000Z');
+  const evalWindow2 = await cloudRuntimeController.evaluateScheduledLifecycle(insideWindow2);
+  assert.equal(evalWindow2.action, 'START');
+  assert.equal(evalWindow2.status, 'RUNNING');
+
+  // 2. Exactly at midnight 00:00 WIB (17:00 UTC) -> Window 2 ends -> should stop & scale to zero
+  const midnightTime = new Date('2026-10-05T17:00:00.000Z');
+  const evalMidnight = await cloudRuntimeController.evaluateScheduledLifecycle(midnightTime);
+  assert.equal(evalMidnight.action, 'STOP');
+  assert.equal(evalMidnight.status, 'OFF');
+  assert.equal(cloudRuntimeController.getRuntimeStatus().status, 'OFF');
+
+  // 3. Post-midnight at 02:00 WIB (19:00 UTC) -> outside both windows -> remains scaled to zero
+  const postMidnight = new Date('2026-10-05T19:00:00.000Z');
+  const evalPostMidnight = await cloudRuntimeController.evaluateScheduledLifecycle(postMidnight);
+  assert.equal(evalPostMidnight.action, 'NONE');
+  assert.equal(evalPostMidnight.status, 'OFF');
+});

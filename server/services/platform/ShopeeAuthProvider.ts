@@ -69,8 +69,34 @@ export class ShopeeAuthProvider {
    */
   public async getAuthorizationUrl(customState?: string, customRedirectUri?: string): Promise<string> {
     const creds = platformConfigService.getInternalCredentials('SHOPEE');
+    const isProd = platformConfigService.getEnvironment() === 'PRODUCTION';
+
+    if (!creds?.partnerId || !creds?.partnerKey) {
+      if (isProd) {
+        throw new Error('CONFIGURATION_ERROR: Shopee Open Platform credentials (SHOPEE_PARTNER_ID, SHOPEE_PARTNER_KEY) are not configured in production.');
+      }
+    }
+
+    let redirectUri: string | undefined;
+    if (isProd) {
+      if (customRedirectUri && customRedirectUri !== creds?.redirectUri) {
+        throw new Error('SECURITY_ERROR: Arbitrary user-supplied redirect_uri is forbidden in production.');
+      }
+      redirectUri = creds?.redirectUri;
+    } else {
+      redirectUri = customRedirectUri || creds?.redirectUri || 'https://localhost:3000/api/platforms/shopee/callback';
+    }
+
+    if (!redirectUri || redirectUri.trim() === '') {
+      throw new Error('CONFIGURATION_ERROR: Valid SHOPEE_REDIRECT_URI matching Shopee Console is required.');
+    }
+
+    const validation = platformConfigService.validateRedirectUri('SHOPEE', redirectUri);
+    if (!validation.valid && isProd) {
+      throw new Error(`CONFIGURATION_ERROR: Invalid Redirect URI: ${validation.reason}`);
+    }
+
     const state = customState || oAuthStateService.generateState('SHOPEE');
-    const redirectUri = customRedirectUri || creds?.redirectUri || 'https://localhost:3000/api/platforms/shopee/callback';
     const partnerId = creds?.partnerId || 'simulated_shopee_partner_id';
     const partnerKey = creds?.partnerKey || 'simulated_shopee_partner_key';
 
@@ -188,9 +214,18 @@ export class ShopeeAuthProvider {
     merchantId?: string;
   }> {
     const creds = platformConfigService.getInternalCredentials('SHOPEE');
+    const isProd = platformConfigService.getEnvironment() === 'PRODUCTION';
+
+    if (isProd && (code.startsWith('mock_') || code.startsWith('sim_'))) {
+      throw new Error('SECURITY_ERROR: Mock/simulated authorization codes are strictly forbidden in production.');
+    }
+
     const isMock = (code.startsWith('mock_') || code.startsWith('sim_') || !platformConfigService.isConfigured('SHOPEE')) && this.fetchFn === globalThis.fetch;
 
     if (isMock) {
+      if (isProd) {
+        throw new Error('SECURITY_ERROR: Simulated token exchange is not permitted in production.');
+      }
       // Deterministic simulation
       return {
         accessToken: `sp_act_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`,
@@ -266,6 +301,13 @@ export class ShopeeAuthProvider {
     await platformConnectionRepository.updateStatus('SHOPEE', 'REFRESHING');
 
     const creds = platformConfigService.getInternalCredentials('SHOPEE');
+    const isProd = platformConfigService.getEnvironment() === 'PRODUCTION';
+
+    if (isProd && (!creds?.partnerId || !creds?.partnerKey)) {
+      await platformConnectionRepository.updateStatus('SHOPEE', 'NOT_CONFIGURED', 'Missing Shopee credentials for refresh');
+      return { success: false, error: 'MISSING_CONFIG' };
+    }
+
     const stored = await platformConnectionRepository.getDecryptedTokens('SHOPEE');
     const conn = await platformConnectionRepository.getByPlatform('SHOPEE');
     const refreshToken = stored.refreshToken;
@@ -284,6 +326,9 @@ export class ShopeeAuthProvider {
     const isMock = (refreshToken.startsWith('sim_') || !platformConfigService.isConfigured('SHOPEE')) && this.fetchFn === globalThis.fetch;
 
     if (isMock) {
+      if (isProd) {
+        throw new Error('SECURITY_ERROR: Simulated token refresh is not permitted in production.');
+      }
       const newAccess = `sp_act_refreshed_${Date.now()}`;
       const newRefresh = `sp_rft_refreshed_${Date.now()}`;
 

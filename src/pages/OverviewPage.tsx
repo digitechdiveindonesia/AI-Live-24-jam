@@ -60,7 +60,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
         {/* Right: Key Session Metrics (5 Core Stats) */}
         <div className="col-span-12 lg:col-span-5 space-y-4">
-          <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Live Telemetry</div>
+          <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center justify-between">
+            <span>Live Telemetry</span>
+            {session.isRealTestMode && (
+              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/10 text-amber-400 border border-amber-500/30">
+                REAL TEST MODE
+              </span>
+            )}
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <div className="p-4 bg-[#111827] border border-[#1E293B] rounded-xl">
               <div className="flex items-center gap-2 text-xs text-slate-400 mb-1">
@@ -94,8 +101,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 <MessageSquare className="w-3.5 h-3.5 text-purple-400" />
                 <span>Chat Activity</span>
               </div>
-              <div className="text-2xl font-bold font-mono text-slate-100">84 / min</div>
-              <div className="text-[11px] text-emerald-400 mt-1">98.4% AI Handled</div>
+              <div className="text-2xl font-bold font-mono text-slate-100">{session.chatActivityPerMin ?? 0} / min</div>
+              <div className="text-[11px] text-slate-400 mt-1">{session.aiHandledRate ?? 0}% AI Handled</div>
             </div>
           </div>
 

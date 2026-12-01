@@ -79,6 +79,82 @@ export class SpeechScriptService {
         return `Yuk langsung amankan promo spesial ${name} sekarang juga di keranjang kuning!`;
     }
   }
+
+  private scriptVariationCache: Map<string, string> = new Map();
+
+  /**
+   * Generates or retrieves from cache a TTS-ready Indonesian selling script variation.
+   * Avoids repeating the exact same sentence immediately by rotating through variation indexes.
+   * Zero LLM cost: generated deterministically from authoritative Product DB facts.
+   */
+  public getCachedStepScript(sku: string, stepName: string, variationIndex: number = 0): string {
+    const key = `${sku}:${stepName}:${variationIndex % 3}`;
+    const cached = this.scriptVariationCache.get(key);
+    if (cached) return cached;
+
+    // Generate from authoritative Product DB
+    const verified = productVerificationService.verifyProductData(sku);
+    const product = db.getProductBySku(sku);
+    const name = verified?.name || product?.name || 'Produk Unggulan';
+    const salePrice = verified?.salePriceFormatted || 'Rp79.000';
+    const normalPrice = verified?.basePriceFormatted || 'Rp99.000';
+    const promo = verified?.promoTitle || 'Diskon Spesial Live';
+    const stock = verified?.totalStock ?? 20;
+    const claims = verified?.approvedClaims?.[0] || 'mencerahkan dan merawat kelembapan kulit';
+
+    let scriptText = '';
+    const varIdx = variationIndex % 3;
+
+    switch (stepName) {
+      case 'HOOK':
+        if (varIdx === 0) scriptText = `Halo sahabat glowing semuanya! Siapa di sini yang mau kulit wajah cerah merata tanpa ribet? Sari punya solusinya nih, ${name}!`;
+        else if (varIdx === 1) scriptText = `Perhatian buat kamu yang udah coba berbagai skincare tapi hasilnya belum maksimal! Kenalin ${name}, best seller nomor satu kita!`;
+        else scriptText = `Spesial buat kamu yang baru gabung di live hari ini, kenalin ${name} yang formulanya langsung bikin wajah segar seketika!`;
+        break;
+      case 'PROBLEM':
+        if (varIdx === 0) scriptText = `Sering ngerasa kulit kusam, belang, atau kering karena paparan polusi dan AC seharian? Masalah ini bikin tampilan makeup kita gampang luntur kak.`;
+        else if (varIdx === 1) scriptText = `Kalian ngerasa gak sih cuaca sekarang sering bikin kulit kering dan kusam? Padahal kita pengennya kulit tetap glowing seharian.`;
+        else scriptText = `Punya keluhan flek hitam atau noda bekas jerawat yang susah banget pudar? Jangan dibiarin ya kak, bisa bikin kulit tampak lelah.`;
+        break;
+      case 'SOLUTION':
+        if (varIdx === 0) scriptText = `Nah ini dia rahasianya, ${name} diformulasikan khusus dengan bahan aktif pilihan yang ${claims} dan cepat meresap tanpa rasa lengket sama sekali.`;
+        else if (varIdx === 1) scriptText = `Dengan formula premium ${name}, kulit kakak ternutrisi mendalam. Hasilnya kulit tampak glowing alami, kenyal, dan sehat terlindungi.`;
+        else scriptText = `Cukup gunakan beberapa tetes ${name} setiap hari, kulit langsung terasa adem, lembap maksimal, dan warnanya jadi jauh lebih cerah merata!`;
+        break;
+      case 'DEMO':
+        if (varIdx === 0) scriptText = `Lihat teksturnya ya kak, ini super ringan banget, begitu dioles langsung meresap dalam hitungan detik. Nyaman banget dipakai daily sebelum makeup!`;
+        else if (varIdx === 1) scriptText = `Sari cobain langsung di tangan ya, aromanya fresh menenangkan dan gak bikin greasy. Aman banget dipakai pagi dan malam hari.`;
+        else scriptText = `Tekstur gel-serumnya bener-bener melting di kulit kak, cepat menyerap dan langsung ngunci hidrasi sampai 12 jam penuh!`;
+        break;
+      case 'PROMO':
+        if (varIdx === 0) scriptText = `Kabar gembiranya khusus di live kali ini, dari harga normal ${normalPrice}, sekarang kakak cukup bayar ${salePrice} aja! Dapet ${promo} eksklusif!`;
+        else if (varIdx === 1) scriptText = `Jangan bayar harga normal ${normalPrice} ya kak! Khusus penonton live Sari kasih harga flash sale cuma ${salePrice} plus voucher tambahan!`;
+        else scriptText = `Promo gila-gilaan khusus detik ini aja kak, ${name} lagi promo ${promo} jadi cuma ${salePrice}! Hemat banget kak!`;
+        break;
+      case 'CTA':
+        if (varIdx === 0) scriptText = `Stok promo terbatas sisa ${stock} botol lagi kak! Yuk langsung klik keranjang kuning nomor satu dan selesaikan pembayaran sekarang ya!`;
+        else if (varIdx === 1) scriptText = `Jangan sampai kehabisan ya kak, mumpung stoknya masih ada ${stock} pieces, langsung checkout di keranjang kuning sekarang juga!`;
+        else scriptText = `Klik keranjang kuning di pojok kiri bawah kak, amankan promo ${salePrice} sebelum slot kuotanya ludes direbut penonton lain!`;
+        break;
+      default:
+        scriptText = `Yuk amankan promo ${name} sekarang juga di keranjang kuning ya kak!`;
+    }
+
+    const sanitized = this.sanitizeForTTS(scriptText);
+    this.scriptVariationCache.set(key, sanitized);
+    return sanitized;
+  }
+
+  public getScriptCacheStats() {
+    return {
+      cachedVariations: this.scriptVariationCache.size
+    };
+  }
+
+  public clearScriptCache(): void {
+    this.scriptVariationCache.clear();
+  }
 }
 
 export const speechScriptService = new SpeechScriptService();
+

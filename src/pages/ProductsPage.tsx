@@ -13,10 +13,11 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
   onSelectProduct,
   onUpdateStock
 }) => {
-  const [selectedProduct, setSelectedProduct] = useState<ProductItem | null>(null);
+  const [selectedSku, setSelectedSku] = useState<string | null>(null);
+  const selectedProduct = selectedSku ? (products.find(p => p.sku === selectedSku) || null) : null;
 
   const handleRowClick = (prod: ProductItem) => {
-    setSelectedProduct(prod);
+    setSelectedSku(prod.sku);
     onSelectProduct(prod);
   };
 
@@ -117,7 +118,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({
       {/* DETAIL DRAWER (Progressive Disclosure) */}
       <Drawer
         isOpen={!!selectedProduct}
-        onClose={() => setSelectedProduct(null)}
+        onClose={() => setSelectedSku(null)}
         title={selectedProduct?.title || 'Product Details'}
         subtitle={`SKU: ${selectedProduct?.sku} | BPOM: ${selectedProduct?.bpomNumber}`}
       >

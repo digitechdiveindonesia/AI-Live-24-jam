@@ -134,6 +134,7 @@ test('5. Speech Interruption and SpeechResumeContext Saving', async () => {
 test('6. Configuration-Driven Provider Switching & Free-Only Safety', () => {
   const prevFreeOnly = process.env.FREE_ONLY_MODE;
   try {
+    // Default FREE_ONLY_MODE blocks paid external providers
     delete process.env.FREE_ONLY_MODE;
     assert.strictEqual(ttsProviderFactory.getCurrentProviderMode(), 'MOCK');
     ttsProviderFactory.setProvider('EXTERNAL');
@@ -144,6 +145,7 @@ test('6. Configuration-Driven Provider Switching & Free-Only Safety', () => {
     assert.strictEqual(avatarProviderFactory.getCurrentProviderMode(), 'MOCK');
     assert.strictEqual(avatarProviderFactory.getProvider().providerName, 'MOCK');
 
+    // Explicit opt-out allows configuration-driven provider switching
     process.env.FREE_ONLY_MODE = 'false';
     ttsProviderFactory.setProvider('EXTERNAL');
     assert.strictEqual(ttsProviderFactory.getCurrentProviderMode(), 'EXTERNAL');

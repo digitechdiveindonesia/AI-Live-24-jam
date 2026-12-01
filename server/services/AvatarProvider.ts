@@ -319,7 +319,12 @@ export class AvatarProviderFactory {
   public setProvider(mode: 'MOCK' | 'EXTERNAL'): void {
     if (process.env.FREE_ONLY_MODE !== 'false' && mode !== 'MOCK') {
       this.currentMode = 'MOCK';
-      eventService.emit('AVATAR_PROVIDER_SWITCHED', { mode: 'MOCK', blockedRequestedMode: mode, reason: 'FREE_ONLY_MODE', timestamp: new Date().toISOString() });
+      eventService.emit('AVATAR_PROVIDER_SWITCHED', {
+        mode: 'MOCK',
+        blockedRequestedMode: mode,
+        reason: 'FREE_ONLY_MODE',
+        timestamp: new Date().toISOString()
+      });
       return;
     }
     this.currentMode = mode;

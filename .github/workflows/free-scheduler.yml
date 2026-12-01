@@ -1,0 +1,27 @@
+name: Free Cloud Scheduler & Keep-Alive (Rp0)
+
+on:
+  schedule:
+    # Keep Supabase free tier awake & evaluate scheduled live windows (every 30 mins)
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-scheduler:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Database Keep-Alive & Evaluate Schedule
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          SCHEDULER_SECRET_TOKEN: ${{ secrets.SCHEDULER_SECRET_TOKEN }}
+        run: |
+          if [ -z "$APP_URL" ]; then
+            echo "APP_URL secret not configured yet. Skipping until deployed."
+            exit 0
+          fi
+          curl -fsS "${APP_URL}/api/db/status" || true
+          echo ""
+          curl -fsS -X POST "${APP_URL}/api/scheduler/trigger" \
+            -H "Content-Type: application/json" \
+            -H "x-scheduler-token: ${SCHEDULER_SECRET_TOKEN}" \
+            -d '{"action":"EVALUATE","source":"github-actions-free-cron"}' || true
