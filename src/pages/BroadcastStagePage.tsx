@@ -10,7 +10,12 @@ import {
   Sparkles,
   Smartphone,
   Monitor,
-  ShieldCheck
+  ShieldCheck,
+  Film,
+  Upload,
+  Filter,
+  Zap,
+  AlertTriangle
 } from 'lucide-react';
 import { BroadcastSession, ProductItem } from '../types';
 import { liveSpeechPlayer } from '../utils/liveSpeech';
@@ -27,8 +32,16 @@ interface StageQuestion {
   question: string;
   reply: string;
   intent: string;
-  engine: string;
+  mergedCount?: number;
 }
+
+interface AvatarVideos {
+  idleUrl: string;
+  talkingUrl: string;
+  promoUrl: string;
+}
+
+const STORAGE_KEY = 'sarai_avatar_videos_v1';
 
 export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   session,
@@ -43,13 +56,30 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const [isAnswering, setIsAnswering] = useState(false);
   const [voiceEngine, setVoiceEngine] = useState<string>('READY');
   const [currentStep, setCurrentStep] = useState<string>('STANDBY');
+  const [avatarState, setAvatarState] = useState<'IDLE' | 'TALKING' | 'PROMO'>('IDLE');
   const [subtitle, setSubtitle] = useState<string>(
-    'Klik "Mulai Selling Loop" atau ketik pertanyaan di bawah — Sari AI Host akan langsung menjawab dengan suara Bahasa Indonesia (100% Gratis).'
+    'Klik "Mulai Selling Loop" atau "Simulasi Banjir 8 Chat" — AI akan menyaring spam, menjawab 1 pertanyaan terbaik dengan video talking + suara Indonesia, dan otomatis lanjut loop MP4 jika kuota gratis harian mentok.'
   );
   const [activeQuestion, setActiveQuestion] = useState<StageQuestion | null>(null);
   const [viewerInput, setViewerInput] = useState('');
   const [viewerName, setViewerName] = useState('Kak Rina');
   const [history, setHistory] = useState<StageQuestion[]>([]);
+
+  // Dual-state Video Avatar configuration (persisted URLs + local MP4 file picker)
+  const [videos, setVideos] = useState<AvatarVideos>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return { idleUrl: '', talkingUrl: '', promoUrl: '' };
+  });
+  const [showVideoPanel, setShowVideoPanel] = useState(false);
+
+  // Smart Q&A Picker & Gemini Quota state
+  const [qaStatus, setQaStatus] = useState<any | null>(null);
+  const [qaBanner, setQaBanner] = useState<string | null>(null);
 
   const autoLoopRef = useRef(false);
   const answeringRef = useRef(false);
@@ -59,25 +89,141 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     mutedRef.current = isMuted;
   }, [isMuted]);
 
+  const fetchQaStatus = () => {
+    fetch('/api/qa-picker/status')
+      .then(res => res.json())
+      .then(data => {
+        if (data.success) setQaStatus(data);
+      })
+      .catch(() => {});
+  };
+
   useEffect(() => {
+    fetchQaStatus();
+    const timer = setInterval(fetchQaStatus, 4000);
     return () => {
+      clearInterval(timer);
       autoLoopRef.current = false;
       liveSpeechPlayer.stop();
     };
   }, []);
 
-  const speakText = async (text: string) => {
+  const persistVideos = (next: AvatarVideos) => {
+    setVideos(next);
+    try {
+      // Only persist http/https URLs (blob: URLs are per-session)
+      const toSave: AvatarVideos = {
+        idleUrl: next.idleUrl.startsWith('blob:') ? '' : next.idleUrl,
+        talkingUrl: next.talkingUrl.startsWith('blob:') ? '' : next.talkingUrl,
+        promoUrl: next.promoUrl.startsWith('blob:') ? '' : next.promoUrl
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleLocalVideoFile = (slot: keyof AvatarVideos, file?: File | null) => {
+    if (!file) return;
+    const blobUrl = URL.createObjectURL(file);
+    persistVideos({ ...videos, [slot]: blobUrl });
+    setQaBanner(`Video ${slot.replace('Url', '').toUpperCase()} (${file.name}) dimuat langsung di browser — Rp0 tanpa biaya upload server.`);
+  };
+
+  const speakText = async (text: string, targetState: 'TALKING' | 'PROMO' = 'TALKING') => {
     const engine = await liveSpeechPlayer.speak(text, {
       voice: 'id-ID-GadisNeural',
       muted: mutedRef.current,
-      onStart: () => setIsSpeaking(true),
-      onEnd: () => setIsSpeaking(false)
+      onStart: () => {
+        setIsSpeaking(true);
+        setAvatarState(targetState);
+      },
+      onEnd: () => {
+        setIsSpeaking(false);
+        setAvatarState('IDLE');
+      }
     });
     setVoiceEngine(engine);
   };
 
+  const tryAnswerQueuedBestQuestion = async (force: boolean = false): Promise<boolean> => {
+    if (answeringRef.current) return false;
+    try {
+      const res = await fetch('/api/qa-picker/pick', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sku: currentProduct.sku, force })
+      });
+      const data = await res.json();
+      if (data.status) setQaStatus({ success: true, ...data.status });
+
+      if (data.result?.mode === 'VIDEO_LOOP_ONLY') {
+        setCurrentStep('MP4 VIDEO LOOP FALLBACK');
+        setActiveQuestion(null);
+        setSubtitle(data.result.reason);
+        setQaBanner('Limit gratis harian Gemini mentok → otomatis masuk mode VIDEO LOOP MP4 (Rp0, live tetap jalan lancar).');
+        setAvatarState(videos.promoUrl ? 'PROMO' : 'TALKING');
+        return false;
+      }
+
+      if (data.result?.answered && data.result.winner && data.result.reply) {
+        answeringRef.current = true;
+        setIsAnswering(true);
+        const winner = data.result.winner;
+        const reply = data.result.reply;
+
+        setCurrentStep(`Q&A PICKER • ${winner.category}`);
+        setSubtitle(reply);
+        setQaBanner(data.result.reason);
+
+        const entry: StageQuestion = {
+          author: winner.author,
+          question: winner.text,
+          reply,
+          intent: winner.category,
+          mergedCount: data.result.mergedDuplicates
+        };
+        setActiveQuestion(entry);
+        setHistory(prev => [entry, ...prev].slice(0, 8));
+
+        await speakText(reply, 'TALKING');
+        answeringRef.current = false;
+        setIsAnswering(false);
+        return true;
+      }
+
+      if (force && data.result?.reason) {
+        setQaBanner(data.result.reason);
+      }
+      return false;
+    } catch (err) {
+      console.error('[BroadcastStage] QA pick error:', err);
+      answeringRef.current = false;
+      setIsAnswering(false);
+      return false;
+    }
+  };
+
   const runSingleSellingStep = async () => {
     if (answeringRef.current) return;
+
+    // 1. If Smart Q&A has a worthy question ready (and cooldown passed), answer 1 selected question first
+    if (qaStatus?.pendingCount > 0 && qaStatus?.config?.enabled) {
+      const answered = await tryAnswerQueuedBestQuestion(false);
+      if (answered) return;
+    }
+
+    // 2. If in VIDEO_LOOP_ONLY quota fallback, loop selling MP4 smoothly without calling Gemini
+    if (qaStatus?.activeAiMode === 'VIDEO_LOOP_ONLY') {
+      setCurrentStep('MP4 VIDEO LOOP (QUOTA SAFE)');
+      setActiveQuestion(null);
+      setAvatarState(videos.promoUrl ? 'PROMO' : 'TALKING');
+      setSubtitle('Mode Hemat Kuota Aktif: AI sedang memutar loop video MP4 promo produk secara otomatis (0 biaya API).');
+      await new Promise(resolve => setTimeout(resolve, 4500));
+      return;
+    }
+
+    // 3. Normal zero-cost monologue step from authoritative Product DB
     try {
       const res = await fetch('/api/selling-loop/step', {
         method: 'POST',
@@ -86,11 +232,13 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
       });
       const data = await res.json();
       if (data.success && data.result) {
-        const spoken = data.result.spokenText;
-        setCurrentStep(`${data.result.sku} • ${data.result.stepName}`);
+        const stepName: string = data.result.stepName;
+        const spoken: string = data.result.spokenText;
+        const videoState = stepName === 'PROMO' || stepName === 'CTA' ? 'PROMO' : 'TALKING';
+        setCurrentStep(`${data.result.sku} • ${stepName}`);
         setActiveQuestion(null);
         setSubtitle(spoken);
-        await speakText(spoken);
+        await speakText(spoken, videoState);
       }
     } catch (err) {
       console.error('[BroadcastStage] Step error:', err);
@@ -103,6 +251,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
       setIsAutoLoop(false);
       liveSpeechPlayer.stop();
       setIsSpeaking(false);
+      setAvatarState('IDLE');
       return;
     }
 
@@ -117,7 +266,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
         await runSingleSellingStep();
       }
       if (!autoLoopRef.current) break;
-      await new Promise(resolve => setTimeout(resolve, 1800));
+      await new Promise(resolve => setTimeout(resolve, 1600));
     }
   };
 
@@ -127,52 +276,100 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     if (!q) return;
 
     setViewerInput('');
-    answeringRef.current = true;
-    setIsAnswering(true);
-    liveSpeechPlayer.stop();
-
+    // Enqueue into Smart Q&A Picker, then immediately evaluate (or enter VIDEO_LOOP_ONLY if quota hit)
     try {
-      const res = await fetch('/api/chat', {
+      const enq = await fetch('/api/qa-picker/enqueue', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: q,
-          author: viewerName || 'Viewer',
-          handle: `@${(viewerName || 'viewer').toLowerCase().replace(/\s+/g, '')}`,
-          platform: 'TikTok',
-          sku: currentProduct.sku,
-          skipTtsDelay: true
+          comments: [{ author: viewerName || 'Viewer', text: q, platform: 'TikTok' }]
         })
       });
-      const data = await res.json();
-      const reply =
-        data.data?.generatedResponse ||
-        data.data?.response ||
-        `Halo ${viewerName}, untuk ${currentProduct.title} harganya Rp${currentProduct.basePrice.toLocaleString('id-ID')} dan stok ready ${currentProduct.totalStock} pcs ya kak!`;
-      const intent = data.data?.detectedIntent || 'LIVE_QUESTION';
+      const enqData = await enq.json();
+      if (enqData.status) setQaStatus({ success: true, ...enqData.status });
 
-      setCurrentStep('ANSWERING VIEWER');
-      setSubtitle(reply);
+      if (enqData.result?.accepted === 0) {
+        setQaBanner(
+          enqData.result.filteredDuplicate > 0
+            ? 'Pertanyaan serupa baru saja dijawab — dilewati otomatis untuk hemat kuota.'
+            : 'Komentar terdeteksi spam/terlalu pendek — otomatis disaring.'
+        );
+        return;
+      }
 
-      const entry: StageQuestion = {
-        author: viewerName || 'Viewer',
-        question: q,
-        reply,
-        intent,
-        engine: isMuted ? 'MUTED' : 'EDGE_NEURAL'
-      };
-      setActiveQuestion(entry);
-      setHistory(prev => [entry, ...prev].slice(0, 8));
-
-      await speakText(reply);
+      liveSpeechPlayer.stop();
+      await tryAnswerQueuedBestQuestion(true);
     } catch (err) {
       console.error('[BroadcastStage] Live Q&A error:', err);
-    } finally {
-      answeringRef.current = false;
-      setIsAnswering(false);
     }
   };
 
+  const handleSimulateBurst = async () => {
+    try {
+      const res = await fetch('/api/qa-picker/simulate-burst', { method: 'POST' });
+      const data = await res.json();
+      if (data.status) setQaStatus({ success: true, ...data.status });
+      if (data.result) {
+        setQaBanner(
+          `8 chat masuk → ${data.result.filteredSpam} spam dibuang, ${data.result.accepted} lolos antrean. Memilih 1 pertanyaan skor tertinggi...`
+        );
+      }
+      liveSpeechPlayer.stop();
+      await tryAnswerQueuedBestQuestion(true);
+    } catch (err) {
+      console.error('[BroadcastStage] Simulate burst error:', err);
+    }
+  };
+
+  const handleToggleSimulatedQuota = async () => {
+    const nextExhausted = !qaStatus?.geminiQuota?.simulatedExhausted;
+    try {
+      const res = await fetch('/api/qa-picker/simulate-quota-limit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exhausted: nextExhausted })
+      });
+      const data = await res.json();
+      if (data.status) setQaStatus({ success: true, ...data.status });
+      if (nextExhausted) {
+        liveSpeechPlayer.stop();
+        setIsSpeaking(false);
+        setAvatarState(videos.promoUrl ? 'PROMO' : 'TALKING');
+        setCurrentStep('MP4 VIDEO LOOP FALLBACK');
+        setSubtitle('Limit gratis harian Gemini mentok → otomatis lanjut looping video MP4 AI Host (Rp0, tanpa error).');
+        setQaBanner('Simulasi Limit Harian Mentok AKTIF: Q&A dijeda & video AI MP4 terus looping gratis.');
+      } else {
+        setAvatarState('IDLE');
+        setQaBanner('Kuota gratis kembali normal — Smart Q&A Picker aktif kembali.');
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleUpdateQaConfig = async (patch: Record<string, any>) => {
+    try {
+      const res = await fetch('/api/qa-picker/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      });
+      const data = await res.json();
+      if (data.status) setQaStatus({ success: true, ...data.status });
+    } catch {
+      // ignore
+    }
+  };
+
+  // Resolve active video URL based on current avatar state
+  const activeVideoUrl =
+    avatarState === 'PROMO'
+      ? (videos.promoUrl || videos.talkingUrl || videos.idleUrl)
+      : avatarState === 'TALKING'
+        ? (videos.talkingUrl || videos.idleUrl)
+        : (videos.idleUrl || videos.talkingUrl);
+
+  const isVideoLoopOnly = qaStatus?.activeAiMode === 'VIDEO_LOOP_ONLY';
   const quickQuestions = [
     'Harganya berapa kak?',
     'Aman buat kulit sensitif gak?',
@@ -187,14 +384,26 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
         <div>
           <h2 className="text-base sm:text-lg font-bold text-slate-100 flex items-center gap-2">
             <Radio className="w-5 h-5 text-red-500 animate-pulse" />
-            <span>Web Live Broadcast Stage (100% Free Cloud)</span>
+            <span>Web Live Stage — Video Avatar + Smart Q&A (Rp0)</span>
           </h2>
           <p className="text-xs text-slate-400">
-            AI Avatar bersuara & menjawab pertanyaan live langsung di Chrome (HP / Desktop) — tanpa OBS, tanpa biaya API.
+            Dual-State Video MP4 (Idle/Talking/Promo) + Smart Q&A Picker + otomatis fallback ke Loop MP4 jika kuota harian Gemini mentok.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowVideoPanel(!showVideoPanel)}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+              showVideoPanel
+                ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                : 'bg-slate-900 text-cyan-300 border-slate-700 hover:bg-slate-800'
+            }`}
+          >
+            <Film className="w-3.5 h-3.5" />
+            <span>Video MP4 Avatar</span>
+          </button>
+
           <div className="flex bg-slate-900 border border-slate-700 rounded-lg p-0.5 text-xs">
             <button
               onClick={() => setAspect('9:16')}
@@ -234,30 +443,114 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
         </div>
       </div>
 
-      {/* Main Grid: Stage + Live Q&A Controls */}
+      {/* Collapsible Avatar Video Studio (MP4 URL or Local File Upload) */}
+      {showVideoPanel && (
+        <div className="bg-[#111827] border border-cyan-500/30 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-1.5">
+                <Film className="w-4 h-4" />
+                <span>Avatar Video Studio (Idle / Talking / Promo MP4)</span>
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Paste URL MP4 (Supabase Storage / Cloudinary Free) atau pilih langsung file MP4 dari HP/PC — 0 biaya server, otomatis ganti state saat AI berbicara.
+              </p>
+            </div>
+            {(videos.idleUrl || videos.talkingUrl || videos.promoUrl) && (
+              <button
+                onClick={() => persistVideos({ idleUrl: '', talkingUrl: '', promoUrl: '' })}
+                className="text-[11px] px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+              >
+                Reset ke Portrait Default
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {[
+              { key: 'idleUrl' as const, label: '1. Idle Loop (Saat Jeda)', placeholder: 'https://.../host-idle.mp4' },
+              { key: 'talkingUrl' as const, label: '2. Talking Loop (Saat AI Jawab)', placeholder: 'https://.../host-talking.mp4' },
+              { key: 'promoUrl' as const, label: '3. Promo / CTA Loop (Opsional)', placeholder: 'https://.../host-promo.mp4' }
+            ].map((slot) => (
+              <div key={slot.key} className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-200">{slot.label}</span>
+                  {videos[slot.key] && (
+                    <span className="text-[10px] font-mono text-emerald-400">LOADED</span>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={videos[slot.key].startsWith('blob:') ? '' : videos[slot.key]}
+                  onChange={(e) => persistVideos({ ...videos, [slot.key]: e.target.value })}
+                  placeholder={slot.placeholder}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+                />
+                <label className="flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-semibold cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Pilih MP4 dari HP/PC</span>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/webm"
+                    className="hidden"
+                    onChange={(e) => handleLocalVideoFile(slot.key, e.target.files?.[0])}
+                  />
+                </label>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Status Notice Banner */}
+      {qaBanner && (
+        <div className="p-3 rounded-xl bg-cyan-950/40 border border-cyan-500/30 text-xs text-cyan-200 flex items-center justify-between gap-2">
+          <span>{qaBanner}</span>
+          <button onClick={() => setQaBanner(null)} className="text-cyan-400 hover:text-cyan-200 text-[11px] shrink-0">
+            Tutup
+          </button>
+        </div>
+      )}
+
+      {/* Main Grid: Stage + Live Controls */}
       <div className="grid grid-cols-12 gap-6 items-start">
-        {/* LEFT: AI Avatar Broadcast Canvas */}
-        <div className="col-span-12 lg:col-span-6 flex justify-center">
+        {/* LEFT: Dual-State Video Avatar Canvas */}
+        <div className="col-span-12 lg:col-span-5 flex justify-center">
           <div
             className={`relative w-full overflow-hidden rounded-2xl border-2 bg-slate-950 shadow-2xl transition-all ${
-              isSpeaking ? 'border-cyan-400 shadow-cyan-500/20' : 'border-[#1E293B]'
+              isVideoLoopOnly
+                ? 'border-amber-400 shadow-amber-500/20'
+                : isSpeaking
+                  ? 'border-cyan-400 shadow-cyan-500/20'
+                  : 'border-[#1E293B]'
             } ${aspect === '9:16' ? 'max-w-[380px] aspect-[9/16]' : 'aspect-video'}`}
           >
-            {/* Avatar Image with Speaking Pulse */}
-            <img
-              src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=900&auto=format&fit=crop&q=85"
-              alt="Sari AI Live Host"
-              className={`w-full h-full object-cover transition-transform duration-500 ${
-                isSpeaking ? 'scale-[1.03]' : 'scale-100 opacity-90'
-              }`}
-            />
+            {activeVideoUrl ? (
+              <video
+                key={activeVideoUrl}
+                src={activeVideoUrl}
+                autoPlay
+                loop
+                muted
+                playsInline
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <img
+                src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=900&auto=format&fit=crop&q=85"
+                alt="Sari AI Live Host"
+                className={`w-full h-full object-cover transition-transform duration-500 ${
+                  isSpeaking || isVideoLoopOnly ? 'scale-[1.04]' : 'scale-100 opacity-90'
+                }`}
+              />
+            )}
 
             {/* Gradient Overlay */}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/50" />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/50 pointer-events-none" />
 
             {/* Top Live Badges */}
             <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="px-2.5 py-1 rounded-full bg-red-600 text-white text-[11px] font-bold flex items-center gap-1.5 shadow">
                   <span className="w-2 h-2 rounded-full bg-white animate-ping" />
                   {isAutoLoop || session.isLive ? 'LIVE' : 'STAGE'}
@@ -266,31 +559,46 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                   {currentStep}
                 </span>
               </div>
-              <span className="px-2 py-1 rounded-full bg-black/60 backdrop-blur border border-white/10 text-[10px] font-mono text-emerald-300">
-                VOICE: {voiceEngine}
+              <span className={`px-2 py-1 rounded-full bg-black/60 backdrop-blur border text-[10px] font-mono ${
+                isVideoLoopOnly
+                  ? 'border-amber-400/50 text-amber-300'
+                  : 'border-white/10 text-emerald-300'
+              }`}>
+                {activeVideoUrl ? `MP4:${avatarState}` : `AVATAR:${avatarState}`}
               </span>
             </div>
 
-            {/* Speaking Waveform Visualizer */}
-            {isSpeaking && (
-              <div className="absolute top-14 left-3 flex items-end gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/20 backdrop-blur border border-cyan-400/40">
-                <Sparkles className="w-3.5 h-3.5 text-cyan-300 mr-1" />
+            {/* Speaking Waveform / Video Loop Badge */}
+            {(isSpeaking || isVideoLoopOnly) && (
+              <div className={`absolute top-14 left-3 flex items-end gap-1 px-2.5 py-1.5 rounded-lg backdrop-blur border ${
+                isVideoLoopOnly
+                  ? 'bg-amber-500/20 border-amber-400/40'
+                  : 'bg-cyan-500/20 border-cyan-400/40'
+              }`}>
+                <Sparkles className={`w-3.5 h-3.5 mr-1 ${isVideoLoopOnly ? 'text-amber-300' : 'text-cyan-300'}`} />
                 {[12, 20, 14, 24, 16, 22, 10].map((h, i) => (
                   <span
                     key={i}
                     style={{ height: `${h}px`, animationDelay: `${i * 90}ms` }}
-                    className="w-1 bg-cyan-300 rounded-full animate-pulse"
+                    className={`w-1 rounded-full animate-pulse ${isVideoLoopOnly ? 'bg-amber-300' : 'bg-cyan-300'}`}
                   />
                 ))}
-                <span className="text-[10px] font-mono text-cyan-200 ml-1">SPEAKING</span>
+                <span className={`text-[10px] font-mono ml-1 ${isVideoLoopOnly ? 'text-amber-200' : 'text-cyan-200'}`}>
+                  {isVideoLoopOnly ? 'MP4 LOOP SAFE' : `SPEAKING (${voiceEngine})`}
+                </span>
               </div>
             )}
 
             {/* Active Viewer Question Popup */}
             {activeQuestion && (
               <div className="absolute bottom-40 left-3 right-3 bg-amber-500/20 backdrop-blur-md border border-amber-400/40 rounded-xl p-2.5 text-xs">
-                <div className="text-[10px] font-mono text-amber-300 uppercase">
-                  Menjawab {activeQuestion.author} ({activeQuestion.intent})
+                <div className="flex items-center justify-between text-[10px] font-mono text-amber-300 uppercase">
+                  <span>Menjawab {activeQuestion.author}</span>
+                  {activeQuestion.mergedCount && activeQuestion.mergedCount > 0 ? (
+                    <span>+{activeQuestion.mergedCount} chat serupa digabung</span>
+                  ) : (
+                    <span>{activeQuestion.intent}</span>
+                  )}
                 </div>
                 <div className="text-white font-medium mt-0.5">"{activeQuestion.question}"</div>
               </div>
@@ -298,14 +606,12 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
 
             {/* Live Subtitle + Pinned Product */}
             <div className="absolute bottom-3 left-3 right-3 space-y-2.5">
-              {/* Subtitle */}
               <div className="bg-black/75 backdrop-blur-md border border-white/10 rounded-xl p-3">
                 <p className="text-xs sm:text-sm text-slate-100 leading-relaxed font-medium">
                   "{subtitle}"
                 </p>
               </div>
 
-              {/* Pinned Product Card */}
               <div className="bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-xl p-2.5 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <img
@@ -333,15 +639,21 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
           </div>
         </div>
 
-        {/* RIGHT: Mobile-Friendly Live Controls & Interactive Viewer Q&A */}
-        <div className="col-span-12 lg:col-span-6 space-y-4">
-          {/* Broadcast Playback Controls */}
-          <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
+        {/* RIGHT: Controls + Smart Q&A Picker + Quota Fallback */}
+        <div className="col-span-12 lg:col-span-7 space-y-4">
+          {/* 1. Broadcast Playback Controls */}
+          <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
               <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
                 Kontrol AI Host Live
               </h3>
-              <span className="text-[11px] font-mono text-emerald-400">Rp0 Free-Only Active</span>
+              <span className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
+                isVideoLoopOnly
+                  ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                  : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+              }`}>
+                MODE: {qaStatus?.activeAiMode || 'LOCAL_RAG_FALLBACK'}
+              </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -354,7 +666,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                 }`}
               >
                 {isAutoLoop ? <Square className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                <span>{isAutoLoop ? 'Stop Selling Loop' : 'Mulai Selling Loop'}</span>
+                <span>{isAutoLoop ? 'Stop Live Loop' : 'Mulai Selling Loop'}</span>
               </button>
 
               <button
@@ -380,11 +692,103 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
             </div>
           </div>
 
-          {/* Live Viewer Question Box */}
-          <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-5 space-y-4">
+          {/* 2. Smart Q&A Picker & Gemini Free-Tier Quota Guardrail */}
+          <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-cyan-400 uppercase tracking-wider flex items-center gap-1.5">
+                <Filter className="w-4 h-4" />
+                <span>Smart Q&A Picker & Guardrail Kuota Gratis</span>
+              </h3>
+              <span className="text-[11px] font-mono text-slate-400">
+                Gemini Free: {qaStatus?.geminiQuota?.callsToday ?? 0}/{qaStatus?.geminiQuota?.dailyBudget ?? 1000} RPD • {qaStatus?.geminiQuota?.callsInCurrentMinute ?? 0}/15 RPM
+              </span>
+            </div>
+
+            {/* Stats Row */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+              <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
+                <div className="text-base font-bold font-mono text-cyan-400">{qaStatus?.pendingCount ?? 0}</div>
+                <div className="text-[10px] text-slate-400">Antrean Layak</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
+                <div className="text-base font-bold font-mono text-rose-400">{qaStatus?.stats?.totalFilteredSpam ?? 0}</div>
+                <div className="text-[10px] text-slate-400">Spam Dibuang</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
+                <div className="text-base font-bold font-mono text-amber-400">
+                  {(qaStatus?.stats?.totalMergedDuplicates ?? 0) + (qaStatus?.stats?.totalFilteredDuplicate ?? 0)}
+                </div>
+                <div className="text-[10px] text-slate-400">Duplikat Digabung</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
+                <div className="text-base font-bold font-mono text-emerald-400">{qaStatus?.stats?.totalAnswered ?? 0}</div>
+                <div className="text-[10px] text-slate-400">Dijawab AI</div>
+              </div>
+            </div>
+
+            {/* Config Controls: Cooldown + Fallback Mode */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between gap-2">
+                <span className="text-slate-300">Jawab 1 chat tiap:</span>
+                <select
+                  value={qaStatus?.config?.cooldownSec ?? 20}
+                  onChange={(e) => handleUpdateQaConfig({ cooldownSec: Number(e.target.value) })}
+                  className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-cyan-300"
+                >
+                  <option value={10}>10 detik</option>
+                  <option value={20}>20 detik (Ideal)</option>
+                  <option value={30}>30 detik</option>
+                  <option value={60}>60 detik (Super Hemat)</option>
+                </select>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between gap-2">
+                <span className="text-slate-300">Jika limit mentok:</span>
+                <select
+                  value={qaStatus?.config?.quotaFallbackMode ?? 'VIDEO_LOOP_ONLY'}
+                  onChange={(e) => handleUpdateQaConfig({ quotaFallbackMode: e.target.value })}
+                  className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-emerald-300"
+                >
+                  <option value="VIDEO_LOOP_ONLY">Loop MP4 AI (Rp0)</option>
+                  <option value="RAG_CACHE_FALLBACK">Cache RAG Lokal (Rp0)</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Action Buttons: Simulate Burst & Test Limit Mentok */}
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={handleSimulateBurst}
+                disabled={isAnswering}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>Simulasi Banjir 8 Chat (Filter & Jawab Top 1)</span>
+              </button>
+
+              <button
+                onClick={handleToggleSimulatedQuota}
+                className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border ${
+                  qaStatus?.geminiQuota?.simulatedExhausted
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-slate-800 hover:bg-slate-700 text-amber-300 border-slate-700'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>
+                  {qaStatus?.geminiQuota?.simulatedExhausted
+                    ? 'Reset Simulasi Limit'
+                    : 'Tes Limit Mentok (Loop MP4)'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* 3. Live Viewer Question Input */}
+          <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-4 sm:p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-semibold text-cyan-400 uppercase tracking-wider">
-                Tanya AI Avatar Secara Live
+              <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                Tes Pertanyaan Manual
               </h3>
               <span className="flex items-center gap-1 text-[11px] text-emerald-400">
                 <ShieldCheck className="w-3.5 h-3.5" />
@@ -392,7 +796,6 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
               </span>
             </div>
 
-            {/* Quick question chips */}
             <div className="flex flex-wrap gap-1.5">
               {quickQuestions.map((q) => (
                 <button
@@ -406,41 +809,38 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
               ))}
             </div>
 
-            <form onSubmit={handleAskQuestion} className="space-y-2.5">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={viewerName}
-                  onChange={(e) => setViewerName(e.target.value)}
-                  placeholder="Nama viewer"
-                  className="w-32 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
-                />
-                <input
-                  type="text"
-                  value={viewerInput}
-                  onChange={(e) => setViewerInput(e.target.value)}
-                  placeholder="Ketik pertanyaan viewer (AI langsung jawab bersuara)..."
-                  className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
-                />
-                <button
-                  type="submit"
-                  disabled={isAnswering}
-                  className="px-3.5 py-2 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold rounded-lg text-xs flex items-center gap-1.5"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Kirim</span>
-                </button>
-              </div>
+            <form onSubmit={handleAskQuestion} className="flex gap-2">
+              <input
+                type="text"
+                value={viewerName}
+                onChange={(e) => setViewerName(e.target.value)}
+                placeholder="Nama viewer"
+                className="w-28 sm:w-32 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+              />
+              <input
+                type="text"
+                value={viewerInput}
+                onChange={(e) => setViewerInput(e.target.value)}
+                placeholder="Ketik pertanyaan viewer (AI langsung jawab bersuara)..."
+                className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+              />
+              <button
+                type="submit"
+                disabled={isAnswering}
+                className="px-3.5 py-2 bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold rounded-lg text-xs flex items-center gap-1.5"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Kirim</span>
+              </button>
             </form>
 
-            {/* Recent Q&A History */}
             {history.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-slate-800 max-h-56 overflow-y-auto">
+              <div className="space-y-2 pt-2 border-t border-slate-800 max-h-52 overflow-y-auto">
                 {history.map((item, idx) => (
                   <div key={idx} className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-xs space-y-1">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-amber-300">{item.author}: "{item.question}"</span>
-                      <span className="text-[10px] font-mono text-cyan-400">{item.intent}</span>
+                      <span className="text-[10px] font-mono text-cyan-400 shrink-0">{item.intent}</span>
                     </div>
                     <p className="text-slate-300 leading-relaxed">Sari: "{item.reply}"</p>
                   </div>

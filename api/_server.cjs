@@ -34,10 +34,10 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/db/seed.ts
+// server/db/seed.ts
 var SEED_PRODUCTS, SEED_VARIANTS, SEED_INVENTORY, SEED_PROMOTIONS, SEED_FAQS, SEED_DOCUMENTS, SEED_RULES, SEED_SESSION, SEED_SCRIPTS, SEED_SCRIPT_BLOCKS, SEED_CHAT_MESSAGES;
 var init_seed = __esm({
-  "digitechdiveindonesia/AI-Live-24-jam-Web/server/db/seed.ts"() {
+  "server/db/seed.ts"() {
     SEED_PRODUCTS = [
       {
         id: "prod-001",
@@ -326,10 +326,10 @@ var init_seed = __esm({
   }
 });
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/db/supabaseClient.ts
+// server/db/supabaseClient.ts
 var import_supabase_js, SupabaseClientManager, supabaseManager;
 var init_supabaseClient = __esm({
-  "digitechdiveindonesia/AI-Live-24-jam-Web/server/db/supabaseClient.ts"() {
+  "server/db/supabaseClient.ts"() {
     import_supabase_js = require("@supabase/supabase-js");
     SupabaseClientManager = class _SupabaseClientManager {
       static instance;
@@ -448,10 +448,10 @@ var init_supabaseClient = __esm({
   }
 });
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/db/index.ts
+// server/db/index.ts
 var LiveCommerceDatabase, db;
 var init_db = __esm({
-  "digitechdiveindonesia/AI-Live-24-jam-Web/server/db/index.ts"() {
+  "server/db/index.ts"() {
     init_seed();
     init_supabaseClient();
     LiveCommerceDatabase = class _LiveCommerceDatabase {
@@ -1118,7 +1118,7 @@ var init_db = __esm({
   }
 });
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/PlatformRateLimiter.ts
+// server/services/platform/PlatformRateLimiter.ts
 var PlatformRateLimiter_exports = {};
 __export(PlatformRateLimiter_exports, {
   PlatformRateLimiter: () => PlatformRateLimiter,
@@ -1126,7 +1126,7 @@ __export(PlatformRateLimiter_exports, {
 });
 var PlatformRateLimiter, platformRateLimiter;
 var init_PlatformRateLimiter = __esm({
-  "digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/PlatformRateLimiter.ts"() {
+  "server/services/platform/PlatformRateLimiter.ts"() {
     init_db();
     PlatformRateLimiter = class _PlatformRateLimiter {
       static instance;
@@ -1198,7 +1198,7 @@ var init_PlatformRateLimiter = __esm({
   }
 });
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/index.ts
+// server/index.ts
 var index_exports = {};
 __export(index_exports, {
   default: () => index_default
@@ -1209,7 +1209,7 @@ var import_express = __toESM(require("express"), 1);
 var import_cors = __toESM(require("cors"), 1);
 init_db();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/HostStateMachineService.ts
+// server/services/HostStateMachineService.ts
 init_db();
 var HostStateMachineService = class {
   currentState = "PROMO";
@@ -1304,7 +1304,7 @@ var HostStateMachineService = class {
 };
 var hostStateMachineService = new HostStateMachineService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/repositories/ProductRepository.ts
+// server/repositories/ProductRepository.ts
 init_supabaseClient();
 init_db();
 var ProductRepository = class {
@@ -1412,7 +1412,7 @@ var ProductRepository = class {
 };
 var productRepository = new ProductRepository();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/repositories/InventoryRepository.ts
+// server/repositories/InventoryRepository.ts
 init_supabaseClient();
 init_db();
 var InventoryRepository = class {
@@ -1532,7 +1532,7 @@ var InventoryRepository = class {
 };
 var inventoryRepository = new InventoryRepository();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/repositories/PromotionRepository.ts
+// server/repositories/PromotionRepository.ts
 init_supabaseClient();
 init_db();
 var PromotionRepository = class {
@@ -1605,7 +1605,7 @@ var PromotionRepository = class {
 };
 var promotionRepository = new PromotionRepository();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/ProductService.ts
+// server/services/ProductService.ts
 init_db();
 var ProductService = class {
   async getAllProductsAsync() {
@@ -1739,7 +1739,7 @@ var productService = new ProductService();
 var productIdentificationService = new ProductIdentificationService();
 var productVerificationService = new ProductVerificationService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/repositories/KnowledgeRepository.ts
+// server/repositories/KnowledgeRepository.ts
 init_supabaseClient();
 init_db();
 var KnowledgeRepository = class {
@@ -1817,7 +1817,7 @@ var KnowledgeRepository = class {
 };
 var knowledgeRepository = new KnowledgeRepository();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/RetrievalService.ts
+// server/services/RetrievalService.ts
 init_db();
 var RetrievalService = class {
   /**
@@ -1867,7 +1867,7 @@ var RetrievalService = class {
 };
 var retrievalService = new RetrievalService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/EventService.ts
+// server/services/EventService.ts
 init_db();
 var EventService = class {
   subscribers = /* @__PURE__ */ new Map();
@@ -1936,10 +1936,10 @@ var EventService = class {
 };
 var eventService = new EventService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/index.ts
+// server/index.ts
 init_supabaseClient();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/repositories/LiveSessionRepository.ts
+// server/repositories/LiveSessionRepository.ts
 init_supabaseClient();
 init_db();
 var LiveSessionRepository = class {
@@ -1989,7 +1989,7 @@ var LiveSessionRepository = class {
 };
 var liveSessionRepository = new LiveSessionRepository();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/repositories/ConversationRepository.ts
+// server/repositories/ConversationRepository.ts
 init_supabaseClient();
 init_db();
 var ConversationRepository = class {
@@ -2048,7 +2048,7 @@ var ConversationRepository = class {
 };
 var conversationRepository = new ConversationRepository();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/repositories/EventRepository.ts
+// server/repositories/EventRepository.ts
 init_supabaseClient();
 init_db();
 var EventRepository = class {
@@ -2126,7 +2126,7 @@ var EventRepository = class {
 };
 var eventRepository = new EventRepository();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/repositories/SyncConflictRepository.ts
+// server/repositories/SyncConflictRepository.ts
 init_supabaseClient();
 init_db();
 var SyncConflictRepository = class {
@@ -2253,7 +2253,7 @@ var SyncConflictRepository = class {
 };
 var syncConflictRepository = new SyncConflictRepository();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/repositories/ExternalMappingRepository.ts
+// server/repositories/ExternalMappingRepository.ts
 init_supabaseClient();
 init_db();
 var ExternalMappingRepository = class {
@@ -2328,10 +2328,10 @@ var ExternalMappingRepository = class {
 };
 var externalMappingRepository = new ExternalMappingRepository();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/repositories/PlatformConnectionRepository.ts
+// server/repositories/PlatformConnectionRepository.ts
 init_supabaseClient();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/TokenEncryptionService.ts
+// server/services/platform/TokenEncryptionService.ts
 var import_crypto = __toESM(require("crypto"), 1);
 var TokenEncryptionService = class _TokenEncryptionService {
   static instance;
@@ -2428,7 +2428,7 @@ var TokenEncryptionService = class _TokenEncryptionService {
 };
 var tokenEncryptionService = TokenEncryptionService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/repositories/PlatformConnectionRepository.ts
+// server/repositories/PlatformConnectionRepository.ts
 var PlatformConnectionRepository = class {
   inMemoryConnections = /* @__PURE__ */ new Map();
   constructor() {
@@ -2595,7 +2595,7 @@ var PlatformConnectionRepository = class {
 };
 var platformConnectionRepository = new PlatformConnectionRepository();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/InventoryService.ts
+// server/services/InventoryService.ts
 init_db();
 var InventoryService = class {
   async getStock(sku) {
@@ -2658,7 +2658,7 @@ var InventoryService = class {
 };
 var inventoryService = new InventoryService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/PromotionService.ts
+// server/services/PromotionService.ts
 var PromotionService = class {
   async getActivePromotion(sku) {
     return promotionRepository.getActive(sku);
@@ -2720,7 +2720,7 @@ var PromotionService = class {
 };
 var promotionService = new PromotionService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/CommerceDataService.ts
+// server/services/CommerceDataService.ts
 var CommerceDataService = class {
   /**
    * Retrieves single verified commerce context for AI response grounding.
@@ -2790,10 +2790,10 @@ var CommerceDataService = class {
 };
 var commerceDataService = new CommerceDataService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/ConversationOrchestrator.ts
+// server/services/ConversationOrchestrator.ts
 init_db();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/GeminiService.ts
+// server/services/GeminiService.ts
 var import_genai = require("@google/genai");
 var GeminiCostProtection = class _GeminiCostProtection {
   static instance;
@@ -3115,7 +3115,7 @@ Strict Output Requirements:
 };
 var geminiService = new GeminiService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/IntentService.ts
+// server/services/IntentService.ts
 var IntentService = class {
   async analyzeIntent(customerMessage, currentOnAirSku = "SKU-001") {
     const rawClassification = await geminiService.classifyIntent(customerMessage);
@@ -3168,7 +3168,7 @@ var IntentService = class {
 };
 var intentService = new IntentService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/GuardrailService.ts
+// server/services/GuardrailService.ts
 var GuardrailService = class {
   restrictedPatterns = [
     {
@@ -3232,7 +3232,7 @@ var GuardrailService = class {
 };
 var guardrailService = new GuardrailService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/QuestionQueue.ts
+// server/services/QuestionQueue.ts
 init_db();
 var QuestionQueue = class {
   queue = [];
@@ -3315,10 +3315,10 @@ var QuestionQueue = class {
 };
 var questionQueue = new QuestionQueue();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/InterruptionEngine.ts
+// server/services/InterruptionEngine.ts
 init_db();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/ScriptService.ts
+// server/services/ScriptService.ts
 init_db();
 var ScriptService = class {
   getActiveScript(sku = "SKU-001") {
@@ -3354,7 +3354,7 @@ var ScriptService = class {
 };
 var scriptService = new ScriptService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/TTSAdapter.ts
+// server/services/TTSAdapter.ts
 var TTSAdapter = class {
   activeSpeaking = false;
   currentSpeechId = null;
@@ -3414,7 +3414,7 @@ var TTSAdapter = class {
 };
 var ttsAdapter = new TTSAdapter();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/InterruptionEngine.ts
+// server/services/InterruptionEngine.ts
 var InterruptionEngine = class {
   engineState = "SELLING";
   preservedPosition = null;
@@ -3551,7 +3551,7 @@ var InterruptionEngine = class {
 };
 var interruptionEngine = new InterruptionEngine();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/ConversationContextService.ts
+// server/services/ConversationContextService.ts
 init_db();
 var ConversationContextService = class {
   maxHistoryWindow = 4;
@@ -3606,7 +3606,7 @@ var ConversationContextService = class {
 };
 var conversationContextService = new ConversationContextService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/ConversationOrchestrator.ts
+// server/services/ConversationOrchestrator.ts
 var ConversationOrchestrator = class {
   /**
    * Primary pipeline method executing the complete 17-stage observable real-time interaction.
@@ -3769,10 +3769,10 @@ var ConversationOrchestrator = class {
 };
 var conversationOrchestrator = new ConversationOrchestrator();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/VoiceOrchestrator.ts
+// server/services/VoiceOrchestrator.ts
 init_db();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/TTSProvider.ts
+// server/services/TTSProvider.ts
 var DEFAULT_TTS_CONFIG = {
   voiceId: "id-ID-SariLiveNeural",
   language: "id-ID",
@@ -4140,7 +4140,7 @@ var TTSProviderFactory = class _TTSProviderFactory {
 };
 var ttsProviderFactory = TTSProviderFactory.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/AvatarProvider.ts
+// server/services/AvatarProvider.ts
 init_db();
 var MockAvatarProvider = class {
   providerName = "MOCK";
@@ -4404,7 +4404,7 @@ var AvatarProviderFactory = class _AvatarProviderFactory {
 };
 var avatarProviderFactory = AvatarProviderFactory.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/VoiceOrchestrator.ts
+// server/services/VoiceOrchestrator.ts
 var VoiceOrchestrator = class {
   isSpeakingState = false;
   currentAudioId = null;
@@ -4576,10 +4576,10 @@ var VoiceOrchestrator = class {
 };
 var voiceOrchestrator = new VoiceOrchestrator();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/LiveSessionOrchestrator.ts
+// server/services/LiveSessionOrchestrator.ts
 init_db();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/SpeechScriptService.ts
+// server/services/SpeechScriptService.ts
 init_db();
 var SpeechScriptService = class {
   /**
@@ -4710,13 +4710,13 @@ var SpeechScriptService = class {
 };
 var speechScriptService = new SpeechScriptService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/LiveSessionWatchdog.ts
+// server/services/LiveSessionWatchdog.ts
 init_db();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/RecoveryService.ts
+// server/services/RecoveryService.ts
 init_db();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/ExponentialBackoff.ts
+// server/services/ExponentialBackoff.ts
 var DEFAULT_BACKOFF_CONFIG = {
   maxAttempts: 3,
   baseDelayMs: 200,
@@ -4779,7 +4779,7 @@ var ExponentialBackoff = class {
 };
 var exponentialBackoff = new ExponentialBackoff();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/RecoveryService.ts
+// server/services/RecoveryService.ts
 var RecoveryService = class {
   incidents = [];
   currentDegradedMode = "NONE";
@@ -5062,7 +5062,7 @@ var RecoveryService = class {
 };
 var recoveryService = new RecoveryService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/SessionHeartbeatService.ts
+// server/services/SessionHeartbeatService.ts
 init_db();
 var SessionHeartbeatService = class {
   timer = null;
@@ -5238,7 +5238,7 @@ var SessionHeartbeatService = class {
 };
 var sessionHeartbeatService = new SessionHeartbeatService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/LiveSessionWatchdog.ts
+// server/services/LiveSessionWatchdog.ts
 var DEFAULT_WATCHDOG_CONFIG = {
   heartbeatStaleMs: 15e3,
   hostStateStaleMs: 3e4,
@@ -5421,7 +5421,7 @@ var LiveSessionWatchdog = class {
 };
 var liveSessionWatchdog = new LiveSessionWatchdog();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/LiveSessionService.ts
+// server/services/LiveSessionService.ts
 init_db();
 var LiveSessionService = class {
   isAutonomousSessionActive = false;
@@ -5668,7 +5668,7 @@ var LiveSessionService = class {
 };
 var liveSessionService = new LiveSessionService();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/LiveSessionOrchestrator.ts
+// server/services/LiveSessionOrchestrator.ts
 var LiveSessionOrchestrator = class {
   isProcessingQueue = false;
   isLoopRunning = false;
@@ -5827,7 +5827,7 @@ var LiveSessionOrchestrator = class {
 };
 var liveSessionOrchestrator = new LiveSessionOrchestrator();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/PlatformConfigService.ts
+// server/services/platform/PlatformConfigService.ts
 var PlatformConfigService = class _PlatformConfigService {
   static instance;
   // In-memory test/runtime override store for configuration
@@ -5983,7 +5983,7 @@ var PlatformConfigService = class _PlatformConfigService {
 };
 var platformConfigService = PlatformConfigService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/TikTokTokenService.ts
+// server/services/platform/TikTokTokenService.ts
 init_db();
 var TikTokTokenService = class _TikTokTokenService {
   static instance;
@@ -6137,7 +6137,7 @@ var TikTokTokenService = class _TikTokTokenService {
 };
 var tiktokTokenService = TikTokTokenService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/TikTokCapabilityDiscoveryService.ts
+// server/services/platform/TikTokCapabilityDiscoveryService.ts
 init_db();
 var TikTokCapabilityDiscoveryService = class _TikTokCapabilityDiscoveryService {
   static instance;
@@ -6401,7 +6401,7 @@ var TikTokCapabilityDiscoveryService = class _TikTokCapabilityDiscoveryService {
 };
 var tiktokCapabilityDiscoveryService = TikTokCapabilityDiscoveryService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/PlatformAuthProvider.ts
+// server/services/platform/PlatformAuthProvider.ts
 var import_crypto2 = __toESM(require("crypto"), 1);
 init_db();
 var RealAndMockPlatformAuthProvider = class _RealAndMockPlatformAuthProvider {
@@ -6590,7 +6590,7 @@ var RealAndMockPlatformAuthProvider = class _RealAndMockPlatformAuthProvider {
 };
 var platformAuthProvider = RealAndMockPlatformAuthProvider.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/ShopeeCapabilityDiscoveryService.ts
+// server/services/platform/ShopeeCapabilityDiscoveryService.ts
 init_db();
 var ShopeeCapabilityDiscoveryService = class _ShopeeCapabilityDiscoveryService {
   static instance;
@@ -6795,10 +6795,10 @@ var ShopeeCapabilityDiscoveryService = class _ShopeeCapabilityDiscoveryService {
 };
 var shopeeCapabilityDiscoveryService = ShopeeCapabilityDiscoveryService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/index.ts
+// server/services/platform/index.ts
 init_PlatformRateLimiter();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/ConnectionVerificationService.ts
+// server/services/platform/ConnectionVerificationService.ts
 init_PlatformRateLimiter();
 init_db();
 var ConnectionVerificationService = class _ConnectionVerificationService {
@@ -6933,10 +6933,10 @@ var ConnectionVerificationService = class _ConnectionVerificationService {
 };
 var connectionVerificationService = ConnectionVerificationService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/TikTokShopAuthProvider.ts
+// server/services/platform/TikTokShopAuthProvider.ts
 var import_crypto4 = __toESM(require("crypto"), 1);
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/OAuthStateService.ts
+// server/services/platform/OAuthStateService.ts
 var import_crypto3 = __toESM(require("crypto"), 1);
 init_db();
 var OAuthStateService = class _OAuthStateService {
@@ -7038,7 +7038,7 @@ var OAuthStateService = class _OAuthStateService {
 };
 var oAuthStateService = OAuthStateService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/TikTokShopAuthProvider.ts
+// server/services/platform/TikTokShopAuthProvider.ts
 init_db();
 var TikTokShopAuthProvider = class _TikTokShopAuthProvider {
   static instance;
@@ -7514,7 +7514,7 @@ var TikTokShopAuthProvider = class _TikTokShopAuthProvider {
 };
 var tikTokShopAuthProvider = TikTokShopAuthProvider.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/ShopeeAuthProvider.ts
+// server/services/platform/ShopeeAuthProvider.ts
 var import_crypto5 = __toESM(require("crypto"), 1);
 init_db();
 var ShopeeAuthProvider = class _ShopeeAuthProvider {
@@ -7899,7 +7899,7 @@ var ShopeeAuthProvider = class _ShopeeAuthProvider {
 };
 var shopeeAuthProvider = ShopeeAuthProvider.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/PlatformConnectionService.ts
+// server/services/platform/PlatformConnectionService.ts
 init_db();
 var PlatformConnectionService = class _PlatformConnectionService {
   static instance;
@@ -8219,7 +8219,7 @@ var PlatformConnectionService = class _PlatformConnectionService {
 };
 var platformConnectionService = PlatformConnectionService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/TikTokPlatformAdapter.ts
+// server/services/platform/TikTokPlatformAdapter.ts
 init_db();
 var TikTokPlatformAdapter = class {
   platform = "TIKTOK";
@@ -8563,7 +8563,7 @@ var TikTokPlatformAdapter = class {
   }
 };
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/ShopeePlatformAdapter.ts
+// server/services/platform/ShopeePlatformAdapter.ts
 init_db();
 var ShopeePlatformAdapter = class {
   platform = "SHOPEE";
@@ -8893,7 +8893,7 @@ var ShopeePlatformAdapter = class {
   }
 };
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/PlatformManager.ts
+// server/services/platform/PlatformManager.ts
 init_db();
 var PlatformManager = class _PlatformManager {
   static instance;
@@ -8943,7 +8943,7 @@ var PlatformManager = class _PlatformManager {
 };
 var platformManager = PlatformManager.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/PlatformResponseRouter.ts
+// server/services/platform/PlatformResponseRouter.ts
 init_db();
 var PlatformResponseRouter = class _PlatformResponseRouter {
   static instance;
@@ -9092,7 +9092,7 @@ var PlatformResponseRouter = class _PlatformResponseRouter {
 };
 var platformResponseRouter = PlatformResponseRouter.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/PlatformProductSyncService.ts
+// server/services/platform/PlatformProductSyncService.ts
 init_db();
 var PlatformProductSyncService = class _PlatformProductSyncService {
   static instance;
@@ -9201,7 +9201,7 @@ var PlatformProductSyncService = class _PlatformProductSyncService {
 };
 var platformProductSyncService = PlatformProductSyncService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/ProductSyncService.ts
+// server/services/platform/ProductSyncService.ts
 init_db();
 var ProductSyncService = class _ProductSyncService {
   static instance;
@@ -9572,7 +9572,7 @@ var ProductSyncService = class _ProductSyncService {
 };
 var productSyncService = ProductSyncService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/CommerceSyncWorker.ts
+// server/services/platform/CommerceSyncWorker.ts
 init_db();
 var CommerceSyncWorker = class _CommerceSyncWorker {
   static instance;
@@ -9717,7 +9717,7 @@ var CommerceSyncWorker = class _CommerceSyncWorker {
 };
 var commerceSyncWorker = CommerceSyncWorker.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/platform/PlatformWebhookService.ts
+// server/services/platform/PlatformWebhookService.ts
 var import_crypto6 = __toESM(require("crypto"), 1);
 init_db();
 var PlatformWebhookService = class _PlatformWebhookService {
@@ -9906,7 +9906,7 @@ var PlatformWebhookService = class _PlatformWebhookService {
 };
 var platformWebhookService = PlatformWebhookService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/schedule/ScheduleService.ts
+// server/services/schedule/ScheduleService.ts
 init_db();
 var VALID_DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
 var TIME_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -10209,7 +10209,7 @@ var ScheduleService = class _ScheduleService {
 };
 var scheduleService = ScheduleService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/schedule/RuntimeProvider.ts
+// server/services/schedule/RuntimeProvider.ts
 init_db();
 var MockRuntimeProvider = class {
   name = "MockCloudRuntime";
@@ -10439,7 +10439,7 @@ var CloudRunRuntimeProvider = class {
   }
 };
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/schedule/UsageTelemetryService.ts
+// server/services/schedule/UsageTelemetryService.ts
 init_db();
 var UsageTelemetryService = class _UsageTelemetryService {
   static instance;
@@ -10493,7 +10493,7 @@ var UsageTelemetryService = class _UsageTelemetryService {
 };
 var usageTelemetryService = UsageTelemetryService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/schedule/CloudRuntimeController.ts
+// server/services/schedule/CloudRuntimeController.ts
 init_db();
 var CloudRuntimeController = class _CloudRuntimeController {
   static instance;
@@ -10957,10 +10957,10 @@ var CloudRuntimeController = class _CloudRuntimeController {
 };
 var cloudRuntimeController = CloudRuntimeController.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/schedule/SchedulerProvider.ts
+// server/services/schedule/SchedulerProvider.ts
 init_db();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/services/ZeroCostSellingLoopService.ts
+// server/services/ZeroCostSellingLoopService.ts
 init_db();
 var ZeroCostSellingLoopService = class _ZeroCostSellingLoopService {
   static instance;
@@ -11225,7 +11225,369 @@ var ZeroCostSellingLoopService = class _ZeroCostSellingLoopService {
 };
 var zeroCostSellingLoopService = ZeroCostSellingLoopService.getInstance();
 
-// digitechdiveindonesia/AI-Live-24-jam-Web/server/index.ts
+// server/services/SmartQaPickerService.ts
+init_db();
+var SPAM_PATTERNS = /* @__PURE__ */ new Set([
+  "p",
+  "pp",
+  "ppp",
+  "tes",
+  "test",
+  "cek",
+  "hadir",
+  "up",
+  "halo",
+  "hallo",
+  "hai",
+  "hi",
+  "hello",
+  "wkwk",
+  "wkwkwk",
+  "haha",
+  "mantap",
+  "keren",
+  "ok",
+  "oke",
+  "sip",
+  "gas",
+  "first"
+]);
+var HIGH_CONVERSION_KEYWORDS = [
+  "harga",
+  "berapa",
+  "diskon",
+  "promo",
+  "voucher",
+  "ongkir",
+  "cod",
+  "stok",
+  "stock",
+  "ready",
+  "varian",
+  "ukuran",
+  "ml",
+  "keranjang",
+  "checkout",
+  "co",
+  "beli",
+  "order",
+  "murah",
+  "flash"
+];
+var PRODUCT_TRUST_KEYWORDS = [
+  "bpom",
+  "halal",
+  "aman",
+  "sensitif",
+  "bumil",
+  "busui",
+  "jerawat",
+  "acne",
+  "flek",
+  "kulit",
+  "kering",
+  "berminyak",
+  "cara pakai",
+  "pakai",
+  "tekstur",
+  "lengket",
+  "hasil",
+  "efek",
+  "kandungan",
+  "niacinamide",
+  "ceramide",
+  "spf"
+];
+var QUESTION_WORDS = ["?", "apa", "gimana", "bagaimana", "berapa", "bisa", "cocok", "kapan", "dimana", "kenapa", "boleh"];
+var SmartQaPickerService = class _SmartQaPickerService {
+  static instance;
+  config = {
+    enabled: true,
+    cooldownSec: 20,
+    dedupWindowSec: 180,
+    quotaFallbackMode: "VIDEO_LOOP_ONLY"
+  };
+  queue = [];
+  recentlyAnswered = /* @__PURE__ */ new Map();
+  lastAnsweredAt = 0;
+  simulatedQuotaExhausted = false;
+  // Counters
+  totalReceived = 0;
+  totalFilteredSpam = 0;
+  totalFilteredDuplicate = 0;
+  totalAnswered = 0;
+  totalMergedDuplicates = 0;
+  static getInstance() {
+    if (!_SmartQaPickerService.instance) {
+      _SmartQaPickerService.instance = new _SmartQaPickerService();
+    }
+    return _SmartQaPickerService.instance;
+  }
+  getConfig() {
+    return { ...this.config };
+  }
+  updateConfig(partial) {
+    if (typeof partial.enabled === "boolean") this.config.enabled = partial.enabled;
+    if (typeof partial.cooldownSec === "number" && !Number.isNaN(partial.cooldownSec)) {
+      this.config.cooldownSec = Math.min(Math.max(Math.round(partial.cooldownSec), 5), 120);
+    }
+    if (typeof partial.dedupWindowSec === "number" && !Number.isNaN(partial.dedupWindowSec)) {
+      this.config.dedupWindowSec = Math.min(Math.max(Math.round(partial.dedupWindowSec), 30), 600);
+    }
+    if (partial.quotaFallbackMode === "VIDEO_LOOP_ONLY" || partial.quotaFallbackMode === "RAG_CACHE_FALLBACK") {
+      this.config.quotaFallbackMode = partial.quotaFallbackMode;
+    }
+    return this.getConfig();
+  }
+  setSimulatedQuotaExhausted(exhausted) {
+    this.simulatedQuotaExhausted = Boolean(exhausted);
+  }
+  isQuotaExhausted() {
+    return this.simulatedQuotaExhausted || geminiCostProtection.isFreeTierLimitReached();
+  }
+  normalizeQuestionKey(text) {
+    const clean = text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\b(kak|kakak|min|sis|gan|bang|dong|nih|ya|yah|sih|nya|gak|ga|nggak|enggak|kah|buat|untuk)\b/g, " ").replace(/\s+/g, " ").trim();
+    if (clean.includes("harga") || clean.includes("berapa") && !clean.includes("ml") && !clean.includes("hari")) {
+      return "bucket:price";
+    }
+    if (clean.includes("stok") || clean.includes("stock") || clean.includes("ready")) {
+      return "bucket:stock";
+    }
+    if (clean.includes("bpom") || clean.includes("halal")) {
+      return "bucket:bpom";
+    }
+    if (clean.includes("sensitif") || clean.includes("bumil") || clean.includes("busui")) {
+      return "bucket:safety_skin";
+    }
+    if (clean.includes("cara pakai") || clean.includes("pakai")) {
+      return "bucket:usage";
+    }
+    return clean.slice(0, 64);
+  }
+  isSpam(text) {
+    const alphaNum = text.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+    if (alphaNum.length < 4) return true;
+    if (SPAM_PATTERNS.has(alphaNum)) return true;
+    if (/^(.)\1+$/.test(alphaNum)) return true;
+    return false;
+  }
+  scoreComment(text) {
+    const lower = text.toLowerCase();
+    if (HIGH_CONVERSION_KEYWORDS.some((k) => lower.includes(k))) {
+      return { score: 100, category: "HIGH_CONVERSION" };
+    }
+    if (PRODUCT_TRUST_KEYWORDS.some((k) => lower.includes(k))) {
+      return { score: 75, category: "PRODUCT_TRUST" };
+    }
+    if (QUESTION_WORDS.some((k) => lower.includes(k))) {
+      return { score: 40, category: "GENERAL_INQUIRY" };
+    }
+    return { score: 15, category: "LOW_PRIORITY" };
+  }
+  pruneRecentlyAnswered(now) {
+    const windowMs = this.config.dedupWindowSec * 1e3;
+    for (const [key, ts] of this.recentlyAnswered.entries()) {
+      if (now - ts > windowMs) {
+        this.recentlyAnswered.delete(key);
+      }
+    }
+  }
+  enqueueComments(comments) {
+    const now = Date.now();
+    this.pruneRecentlyAnswered(now);
+    let accepted = 0;
+    let filteredSpam = 0;
+    let filteredDuplicate = 0;
+    const acceptedPreview = [];
+    for (const raw of comments) {
+      const text = (raw?.text || "").trim();
+      this.totalReceived++;
+      if (!text || this.isSpam(text)) {
+        filteredSpam++;
+        this.totalFilteredSpam++;
+        continue;
+      }
+      const normalizedKey = this.normalizeQuestionKey(text);
+      if (!normalizedKey) {
+        filteredSpam++;
+        this.totalFilteredSpam++;
+        continue;
+      }
+      if (this.recentlyAnswered.has(normalizedKey)) {
+        filteredDuplicate++;
+        this.totalFilteredDuplicate++;
+        continue;
+      }
+      const { score, category } = this.scoreComment(text);
+      const item = {
+        id: `qa-${now}-${Math.random().toString(36).slice(2, 7)}`,
+        author: (raw.author || "Viewer").trim() || "Viewer",
+        handle: raw.handle || `@${(raw.author || "viewer").toLowerCase().replace(/\s+/g, "")}`,
+        text,
+        platform: raw.platform || "TikTok",
+        normalizedKey,
+        category,
+        score,
+        receivedAt: raw.receivedAt || now
+      };
+      this.queue.push(item);
+      accepted++;
+      acceptedPreview.push(item);
+    }
+    this.queue.sort((a, b) => b.score - a.score || a.receivedAt - b.receivedAt);
+    if (this.queue.length > 50) {
+      this.queue = this.queue.slice(0, 50);
+    }
+    return {
+      received: comments.length,
+      accepted,
+      filteredSpam,
+      filteredDuplicate,
+      pendingCount: this.queue.length,
+      acceptedPreview
+    };
+  }
+  async pickBestAndAnswer(options) {
+    const now = Date.now();
+    this.pruneRecentlyAnswered(now);
+    const quotaExhausted = this.isQuotaExhausted();
+    if (quotaExhausted && this.config.quotaFallbackMode === "VIDEO_LOOP_ONLY") {
+      return {
+        answered: false,
+        mode: "VIDEO_LOOP_ONLY",
+        reason: "Limit gratis harian Gemini tercapai \u2014 otomatis lanjut looping video MP4 AI host (Rp0, tanpa error).",
+        mergedDuplicates: 0,
+        nextEligibleInSec: this.config.cooldownSec
+      };
+    }
+    const elapsedSec = Math.floor((now - this.lastAnsweredAt) / 1e3);
+    if (!options?.force && this.lastAnsweredAt > 0 && elapsedSec < this.config.cooldownSec) {
+      return {
+        answered: false,
+        mode: "COOLDOWN",
+        reason: `Cooldown aktif (${this.config.cooldownSec - elapsedSec} detik lagi) untuk menghemat kuota gratis.`,
+        mergedDuplicates: 0,
+        nextEligibleInSec: this.config.cooldownSec - elapsedSec
+      };
+    }
+    if (this.queue.length === 0) {
+      return {
+        answered: false,
+        mode: "EMPTY_QUEUE",
+        reason: "Belum ada pertanyaan berkualitas di antrean. Lanjut menjual di selling loop.",
+        mergedDuplicates: 0,
+        nextEligibleInSec: 0
+      };
+    }
+    this.queue.sort((a, b) => b.score - a.score || a.receivedAt - b.receivedAt);
+    const winner = this.queue.shift();
+    const beforeLen = this.queue.length;
+    this.queue = this.queue.filter((item) => item.normalizedKey !== winner.normalizedKey);
+    const mergedDuplicates = beforeLen - this.queue.length;
+    this.totalMergedDuplicates += mergedDuplicates;
+    this.recentlyAnswered.set(winner.normalizedKey, now);
+    this.lastAnsweredAt = now;
+    this.totalAnswered++;
+    const orchestration = await conversationOrchestrator.handleCustomerMessage(
+      db.session.id,
+      {
+        text: winner.text,
+        author: winner.author,
+        handle: winner.handle || "@viewer",
+        customerId: `cust-${(winner.handle || winner.author).replace("@", "").toLowerCase()}`,
+        platform: winner.platform === "Shopee" ? "Shopee" : "TikTok",
+        sku: options?.sku || db.session.current_sku || "SKU-001",
+        skipTtsDelay: true
+      }
+    );
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY);
+    const mode = hasGeminiKey && !quotaExhausted ? "GEMINI_FREE_TIER" : "LOCAL_RAG_FALLBACK";
+    return {
+      answered: true,
+      mode,
+      reason: mergedDuplicates > 0 ? `Dipilih skor tertinggi (${winner.score}) & menggabungkan ${mergedDuplicates} pertanyaan serupa.` : `Dipilih skor tertinggi (${winner.score} \u2014 ${winner.category}).`,
+      winner,
+      mergedDuplicates,
+      reply: orchestration.generatedResponse,
+      orchestration,
+      nextEligibleInSec: this.config.cooldownSec
+    };
+  }
+  simulateBurst() {
+    const sampleComments = [
+      { author: "User123", text: "p", platform: "TikTok" },
+      { author: "Ani", text: "\u{1F525}\u{1F525}\u{1F525}", platform: "TikTok" },
+      { author: "Budi", text: "tes", platform: "Shopee" },
+      { author: "Kak Rina", text: "Harganya berapa kak untuk Serum X? Lagi promo gak?", platform: "TikTok" },
+      { author: "Dewi", text: "Kak berapa harganya serumnya?", platform: "Shopee" },
+      { author: "Siti", text: "Aman buat kulit sensitif dan bumil gak kak?", platform: "TikTok" },
+      { author: "Nadia", text: "Stok masih ready kak?", platform: "Shopee" },
+      { author: "Rizky", text: "halo kak", platform: "TikTok" }
+    ];
+    return this.enqueueComments(sampleComments);
+  }
+  getStatus() {
+    const now = Date.now();
+    this.pruneRecentlyAnswered(now);
+    const costStats = geminiCostProtection.getStats();
+    const quotaExhausted = this.isQuotaExhausted();
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY);
+    let activeAiMode;
+    if (quotaExhausted && this.config.quotaFallbackMode === "VIDEO_LOOP_ONLY") {
+      activeAiMode = "VIDEO_LOOP_ONLY";
+    } else if (hasGeminiKey && !quotaExhausted) {
+      activeAiMode = "GEMINI_FREE_TIER";
+    } else {
+      activeAiMode = "LOCAL_RAG_FALLBACK";
+    }
+    const elapsedSec = this.lastAnsweredAt > 0 ? Math.floor((now - this.lastAnsweredAt) / 1e3) : this.config.cooldownSec;
+    const nextEligibleInSec = Math.max(0, this.config.cooldownSec - elapsedSec);
+    return {
+      config: this.getConfig(),
+      activeAiMode,
+      pendingCount: this.queue.length,
+      pendingTop: this.queue.slice(0, 6),
+      nextEligibleInSec,
+      stats: {
+        totalReceived: this.totalReceived,
+        totalFilteredSpam: this.totalFilteredSpam,
+        totalFilteredDuplicate: this.totalFilteredDuplicate,
+        totalAnswered: this.totalAnswered,
+        totalMergedDuplicates: this.totalMergedDuplicates
+      },
+      geminiQuota: {
+        configured: hasGeminiKey,
+        callsToday: costStats.callsToday,
+        dailyBudget: geminiCostProtection.dailyBudget,
+        callsInCurrentMinute: costStats.callsInCurrentMinute,
+        maxCallsPerMinute: costStats.maxCallsPerMinute,
+        freeTierLimitReached: quotaExhausted,
+        simulatedExhausted: this.simulatedQuotaExhausted,
+        cachedResponseHits: costStats.cachedResponseHits
+      }
+    };
+  }
+  reset() {
+    this.queue = [];
+    this.recentlyAnswered.clear();
+    this.lastAnsweredAt = 0;
+    this.simulatedQuotaExhausted = false;
+    this.totalReceived = 0;
+    this.totalFilteredSpam = 0;
+    this.totalFilteredDuplicate = 0;
+    this.totalAnswered = 0;
+    this.totalMergedDuplicates = 0;
+    this.config = {
+      enabled: true,
+      cooldownSec: 20,
+      dedupWindowSec: 180,
+      quotaFallbackMode: "VIDEO_LOOP_ONLY"
+    };
+  }
+};
+var smartQaPickerService = SmartQaPickerService.getInstance();
+
+// server/index.ts
 if (process.env.NODE_ENV !== "test") {
   import_dotenv.default.config();
 }
@@ -12309,6 +12671,39 @@ app.post("/api/selling-loop/cache/clear", (req, res) => {
   speechScriptService.clearScriptCache();
   geminiCostProtection.reset();
   res.json({ success: true, message: "All selling loop caches cleared" });
+});
+app.get("/api/qa-picker/status", (req, res) => {
+  res.json({ success: true, ...smartQaPickerService.getStatus() });
+});
+app.post("/api/qa-picker/config", (req, res) => {
+  const updated = smartQaPickerService.updateConfig(req.body || {});
+  res.json({ success: true, config: updated, status: smartQaPickerService.getStatus() });
+});
+app.post("/api/qa-picker/enqueue", (req, res) => {
+  const comments = Array.isArray(req.body?.comments) ? req.body.comments : req.body?.text ? [req.body] : [];
+  if (comments.length === 0) {
+    return res.status(400).json({ success: false, error: "comments array or text is required" });
+  }
+  const result = smartQaPickerService.enqueueComments(comments);
+  res.json({ success: true, result, status: smartQaPickerService.getStatus() });
+});
+app.post("/api/qa-picker/pick", async (req, res) => {
+  try {
+    const { sku, force } = req.body || {};
+    const result = await smartQaPickerService.pickBestAndAnswer({ sku, force: Boolean(force) });
+    res.json({ success: true, result, status: smartQaPickerService.getStatus() });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+app.post("/api/qa-picker/simulate-burst", (req, res) => {
+  const result = smartQaPickerService.simulateBurst();
+  res.json({ success: true, result, status: smartQaPickerService.getStatus() });
+});
+app.post("/api/qa-picker/simulate-quota-limit", (req, res) => {
+  const exhausted = Boolean(req.body?.exhausted);
+  smartQaPickerService.setSimulatedQuotaExhausted(exhausted);
+  res.json({ success: true, exhausted, status: smartQaPickerService.getStatus() });
 });
 app.get("/api/system/health", async (req, res) => {
   const supabaseConn = await supabaseManager.checkConnectivity();

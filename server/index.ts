@@ -1337,6 +1337,7 @@ app.post('/api/runtime/evaluate-schedule', async (req: Request, res: Response) =
 import { zeroCostSellingLoopService } from './services/ZeroCostSellingLoopService';
 import { ttsCacheManager } from './services/TTSProvider';
 import { geminiCostProtection } from './services/GeminiService';
+import { smartQaPickerService } from './services/SmartQaPickerService';
 
 // 6. Zero-Cost Selling Loop Endpoints
 app.get('/api/selling-loop/status', (req: Request, res: Response) => {
@@ -1371,6 +1372,50 @@ app.post('/api/selling-loop/cache/clear', (req: Request, res: Response) => {
   speechScriptService.clearScriptCache();
   geminiCostProtection.reset();
   res.json({ success: true, message: 'All selling loop caches cleared' });
+});
+
+// 6.1 Smart Q&A Picker & Gemini Free-Tier Video-Loop Fallback Endpoints
+app.get('/api/qa-picker/status', (req: Request, res: Response) => {
+  res.json({ success: true, ...smartQaPickerService.getStatus() });
+});
+
+app.post('/api/qa-picker/config', (req: Request, res: Response) => {
+  const updated = smartQaPickerService.updateConfig(req.body || {});
+  res.json({ success: true, config: updated, status: smartQaPickerService.getStatus() });
+});
+
+app.post('/api/qa-picker/enqueue', (req: Request, res: Response) => {
+  const comments = Array.isArray(req.body?.comments)
+    ? req.body.comments
+    : req.body?.text
+      ? [req.body]
+      : [];
+  if (comments.length === 0) {
+    return res.status(400).json({ success: false, error: 'comments array or text is required' });
+  }
+  const result = smartQaPickerService.enqueueComments(comments);
+  res.json({ success: true, result, status: smartQaPickerService.getStatus() });
+});
+
+app.post('/api/qa-picker/pick', async (req: Request, res: Response) => {
+  try {
+    const { sku, force } = req.body || {};
+    const result = await smartQaPickerService.pickBestAndAnswer({ sku, force: Boolean(force) });
+    res.json({ success: true, result, status: smartQaPickerService.getStatus() });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/qa-picker/simulate-burst', (req: Request, res: Response) => {
+  const result = smartQaPickerService.simulateBurst();
+  res.json({ success: true, result, status: smartQaPickerService.getStatus() });
+});
+
+app.post('/api/qa-picker/simulate-quota-limit', (req: Request, res: Response) => {
+  const exhausted = Boolean(req.body?.exhausted);
+  smartQaPickerService.setSimulatedQuotaExhausted(exhausted);
+  res.json({ success: true, exhausted, status: smartQaPickerService.getStatus() });
 });
 
 // Comprehensive System Health & Actionable Diagnostics (Never leaks secrets)

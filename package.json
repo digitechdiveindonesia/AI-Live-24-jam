@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "server": "tsx server.ts",
     "db:seed": "tsx server/db/seedToSupabase.ts",
-    "test": "NODE_ENV=test npx tsx --test test/services.test.ts test/voice_avatar.test.ts test/live_session_watchdog.test.ts test/platform_adapters.test.ts test/platform_connection_verification.test.ts test/scheduled_cloud_runtime.test.ts test/supabase_data_foundation.test.ts test/commerce_sync_conflicts.test.ts test/platform_real_auth_lifecycle.test.ts test/cloud_runtime_scheduled_auto.test.ts test/zero_cost_selling_loop.test.ts"
+    "test": "NODE_ENV=test npx tsx --test test/services.test.ts test/voice_avatar.test.ts test/live_session_watchdog.test.ts test/platform_adapters.test.ts test/platform_connection_verification.test.ts test/scheduled_cloud_runtime.test.ts test/supabase_data_foundation.test.ts test/commerce_sync_conflicts.test.ts test/platform_real_auth_lifecycle.test.ts test/cloud_runtime_scheduled_auto.test.ts test/zero_cost_selling_loop.test.ts test/smart_qa_picker.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.24.0",
