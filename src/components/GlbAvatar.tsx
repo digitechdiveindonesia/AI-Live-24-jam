@@ -53,9 +53,9 @@ export const GlbAvatar: React.FC<Props> = ({ action, actionNonce, etalaseNo, spe
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.0;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     mount.appendChild(renderer.domElement);
     renderer.domElement.style.width = '100%';
@@ -65,30 +65,32 @@ export const GlbAvatar: React.FC<Props> = ({ action, actionNonce, etalaseNo, spe
     const scene = new THREE.Scene();
     const pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environmentIntensity = 0.55;
+    scene.environmentIntensity = 0.35;
 
     const camera = new THREE.PerspectiveCamera(32, 9 / 16, 0.1, 50);
 
     // Lighting studio lembut: key + fill + rim.
-    const key = new THREE.DirectionalLight(0xfff2e0, 2.2);
+    const key = new THREE.DirectionalLight(0xfff2e0, 1.5);
     key.position.set(1.6, 2.6, 2.4);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
+    key.shadow.radius = 8;
+    key.shadow.bias = -0.0004;
     key.shadow.camera.left = -1.2; key.shadow.camera.right = 1.2;
     key.shadow.camera.top = 2.2; key.shadow.camera.bottom = -0.2;
     scene.add(key);
-    const fill = new THREE.DirectionalLight(0xdfeaff, 0.7);
+    const fill = new THREE.DirectionalLight(0xffe8d6, 0.95);
     fill.position.set(-2, 1.4, 1.8);
     scene.add(fill);
-    const rim = new THREE.DirectionalLight(0xffd9e8, 1.1);
+    const rim = new THREE.DirectionalLight(0xffd9e8, 0.7);
     rim.position.set(-0.6, 2.2, -2.2);
     scene.add(rim);
-    scene.add(new THREE.HemisphereLight(0xfff6ec, 0x8a6a5a, 0.5));
+    scene.add(new THREE.HemisphereLight(0xfff6ec, 0x8a6a5a, 0.65));
 
     // Lantai panggung + bayangan kontak sederhana.
     const floor = new THREE.Mesh(
       new THREE.CircleGeometry(1.1, 40),
-      new THREE.ShadowMaterial({ opacity: 0.22 })
+      new THREE.ShadowMaterial({ opacity: 0.12 })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = 0.001;
@@ -136,11 +138,21 @@ export const GlbAvatar: React.FC<Props> = ({ action, actionNonce, etalaseNo, spe
             mesh.castShadow = true;
             mesh.frustumCulled = false;
             if (mesh.morphTargetDictionary && mesh.morphTargetInfluences) morphMeshes.push(mesh);
-            if (obj.name === 'outfit_top') {
-              const mat = (mesh.material as THREE.MeshStandardMaterial).clone();
-              mesh.material = mat;
-              outfitTopMat = mat;
-            }
+            // Material dibuat matte: blouse satin lembut (bukan kulit
+            // mengkilap), kulit tidak plastis, rambut tidak slab glossy.
+            // roughnessFactor >1 menaikkan roughness dari tekstur PBR.
+            const mat = (mesh.material as THREE.MeshStandardMaterial).clone();
+            mesh.material = mat;
+            const tune: Record<string, [number, number]> = {
+              Blouse_Red_Satin: [1.5, 0.22],
+              Skin_Indonesian_Female: [1.35, 0.18],
+              Hair_Black_ShoulderLength: [1.5, 0.18],
+              Trousers_Black_Tailored: [1.4, 0.15],
+              Shoes_Black_Flats: [1.2, 0.3]
+            };
+            const t = tune[mat.name];
+            if (t) { mat.roughness = t[0]; mat.metalness = 0; mat.envMapIntensity = t[1]; }
+            if (obj.name === 'outfit_top') outfitTopMat = mat;
           }
           if ((obj as THREE.Bone).isBone) {
             const name = obj.name as BoneName;
@@ -158,10 +170,10 @@ export const GlbAvatar: React.FC<Props> = ({ action, actionNonce, etalaseNo, spe
         model.position.x -= center.x;
         model.position.z -= center.z;
         model.position.y -= box.min.y;
-        const fitH = modelHeight * 1.12;
+        const fitH = modelHeight * 1.3;
         const dist = fitH / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
-        camera.position.set(0, modelHeight * 0.54, dist);
-        camera.lookAt(0, modelHeight * 0.5, 0);
+        camera.position.set(0, modelHeight * 0.5, dist);
+        camera.lookAt(0, modelHeight * 0.44, 0);
 
         modelReady = true;
         setStatus('ready');
@@ -210,45 +222,59 @@ export const GlbAvatar: React.FC<Props> = ({ action, actionNonce, etalaseNo, spe
         pose.set('chest', [breathe * 0.02, 0, 0]);
         pose.set('spine1', [breathe * 0.012, Math.sin(t * 0.5) * 0.03, 0]);
         pose.set('head', [Math.sin(t * 0.7) * 0.03, Math.sin(t * 0.45) * 0.08, Math.sin(t * 0.6) * 0.02]);
-        pose.set('leftArm', [0, 0, 0.06 + breathe * 0.02]);
-        pose.set('rightArm', [0, 0, -0.06 - breathe * 0.02]);
-        pose.set('leftForeArm', [-0.15, 0, 0]);
-        pose.set('rightForeArm', [-0.15, 0, 0]);
+        // Pose dasar host natural (bukan A-pose manekin bawaan GLB):
+        // lengan turun rileks di sisi badan, siku sedikit menekuk,
+        // tangan di samping/depan paha. Nilai dihitung dari sumbu
+        // tulang GLB (rotasi dunia -+0,58 rad dikonversi ke ruang
+        // induk tulang). Semua aksi di bawah adalah OFFSET dari
+        // pose dasar ini.
+        const BASE = {
+          leftArm: [0.18, 0, 0.55] as [number, number, number],
+          rightArm: [0.2, 0, -0.55] as [number, number, number],
+          leftForeArm: [0, 0.15, -0.2] as [number, number, number],
+          rightForeArm: [0, -0.15, 0.2] as [number, number, number]
+        };
+        const off = (b: [number, number, number], x: number, y: number, z: number): [number, number, number] =>
+          [b[0] + x, b[1] + y, b[2] + z];
+        pose.set('leftArm', off(BASE.leftArm, 0, 0, breathe * 0.02));
+        pose.set('rightArm', off(BASE.rightArm, 0, 0, -breathe * 0.02));
+        pose.set('leftForeArm', BASE.leftForeArm);
+        pose.set('rightForeArm', BASE.rightForeArm);
         let spinY = 0;
         let glitterAmt = 0;
         let bobY = Math.sin(t * 1.6) * 0.004;
 
         if (act === 'WAVE' && elapsed < 2.2) {
           const k = Math.min(1, elapsed / 0.35) * Math.min(1, Math.max(0, (2.2 - elapsed) / 0.4));
-          pose.set('rightArm', [0, 0, -2.5 * k]);
-          pose.set('rightForeArm', [0, 0, (-0.4 + Math.sin(elapsed * 11) * 0.5) * k]);
+          pose.set('rightArm', off(BASE.rightArm, 0, 0, -2.0 * k));
+          pose.set('rightForeArm', off(BASE.rightForeArm, 0, 0, (-0.6 + Math.sin(elapsed * 11) * 0.5) * k));
           pose.set('head', [0, 0.12 * k, 0.08 * k]);
         } else if (act === 'SPIN_TRYON' && elapsed < 1.8) {
           const p = elapsed / 1.8;
           spinY = p * Math.PI * 2;
           glitterAmt = Math.sin(p * Math.PI);
           const k = Math.sin(Math.min(1, p * 1.4) * Math.PI * 0.5);
-          pose.set('leftArm', [0, 0, 1.15 * k]);
-          pose.set('rightArm', [0, 0, -1.15 * k]);
-          pose.set('leftForeArm', [-0.3 * k, 0, 0]);
-          pose.set('rightForeArm', [-0.3 * k, 0, 0]);
+          pose.set('leftArm', off(BASE.leftArm, 0, 0, 0.6 * k));
+          pose.set('rightArm', off(BASE.rightArm, 0, 0, -0.6 * k));
+          pose.set('leftForeArm', off(BASE.leftForeArm, -0.3 * k, 0, 0));
+          pose.set('rightForeArm', off(BASE.rightForeArm, -0.3 * k, 0, 0));
           bobY += Math.sin(p * Math.PI) * 0.03;
         } else if (act === 'POINT_BASKET' && elapsed < 3) {
           const k = Math.min(1, elapsed / 0.3) * Math.min(1, Math.max(0, (3 - elapsed) / 0.4));
-          pose.set('rightArm', [-0.85 * k, 0, -0.55 * k]);
-          pose.set('rightForeArm', [-0.1 * k, 0, 0]);
+          pose.set('rightArm', off(BASE.rightArm, -0.85 * k, 0, 0));
+          pose.set('rightForeArm', off(BASE.rightForeArm, -0.1 * k, 0, 0));
           pose.set('head', [0.14 * k, -0.18 * k, 0]);
         } else if (act === 'NOD' && elapsed < 1.6) {
           pose.set('head', [Math.sin(elapsed * 9) * 0.16, 0, 0]);
-          pose.set('rightArm', [-0.5, 0, -0.3]);
-          pose.set('rightForeArm', [-1.5, 0, 0]); // jempol ke atas kira-kira
+          pose.set('rightArm', off(BASE.rightArm, -0.5, 0, 0.25));
+          pose.set('rightForeArm', off(BASE.rightForeArm, -1.5, 0, 0)); // jempol ke atas kira-kira
         } else if (act === 'SHAKE' && elapsed < 1.6) {
           pose.set('head', [0.05, Math.sin(elapsed * 10) * 0.32, 0]);
         } else if (act === 'TALK' || talk) {
-          pose.set('leftArm', [-0.35 + Math.sin(t * 3.1) * 0.12, 0, 0.25]);
-          pose.set('rightArm', [-0.35 + Math.cos(t * 2.7) * 0.12, 0, -0.25]);
-          pose.set('leftForeArm', [-0.7 + Math.sin(t * 3.7) * 0.18, 0, 0]);
-          pose.set('rightForeArm', [-0.7 + Math.cos(t * 3.3) * 0.18, 0, 0]);
+          pose.set('leftArm', off(BASE.leftArm, -0.35 + Math.sin(t * 3.1) * 0.12, 0, -0.3));
+          pose.set('rightArm', off(BASE.rightArm, -0.35 + Math.cos(t * 2.7) * 0.12, 0, 0.3));
+          pose.set('leftForeArm', off(BASE.leftForeArm, -0.7 + Math.sin(t * 3.7) * 0.18, 0, 0));
+          pose.set('rightForeArm', off(BASE.rightForeArm, -0.7 + Math.cos(t * 3.3) * 0.18, 0, 0));
         }
 
         // Lerp pose -> tulang.
