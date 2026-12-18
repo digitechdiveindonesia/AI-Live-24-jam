@@ -1207,6 +1207,104 @@ module.exports = __toCommonJS(index_exports);
 var import_dotenv = __toESM(require("dotenv"), 1);
 var import_express = __toESM(require("express"), 1);
 var import_cors = __toESM(require("cors"), 1);
+
+// server/security.ts
+var import_crypto = __toESM(require("crypto"), 1);
+function timingSafeStringEqual(a, b) {
+  const digestA = import_crypto.default.createHash("sha256").update(a).digest();
+  const digestB = import_crypto.default.createHash("sha256").update(b).digest();
+  return import_crypto.default.timingSafeEqual(digestA, digestB);
+}
+function isProduction() {
+  return process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
+}
+function isInsecureDevAllowed() {
+  return process.env.ALLOW_INSECURE_DEV === "true" && !isProduction();
+}
+function isPublicApiPath(method, path) {
+  if (method === "GET" && path === "/api/health") return true;
+  if (method === "POST" && /^\/api\/(platform\/webhook|webhooks)\/[^/]+$/.test(path)) return true;
+  if (method === "GET" && (path === "/api/platforms/tiktok-shop/callback" || path === "/api/tiktok-shop/callback" || path === "/api/platforms/shopee/callback")) return true;
+  if (method === "POST" && /^\/api\/platform\/[^/]+\/auth\/callback$/.test(path)) return true;
+  if (method === "POST" && path === "/api/scheduler/trigger") return true;
+  return false;
+}
+function requireAdminAuth(req, res, next) {
+  if (!req.path.startsWith("/api/") || isPublicApiPath(req.method, req.path)) {
+    next();
+    return;
+  }
+  const configured = process.env.ADMIN_API_TOKEN?.trim();
+  if (!configured) {
+    if (isInsecureDevAllowed()) {
+      next();
+      return;
+    }
+    res.status(503).json({
+      success: false,
+      error: "ADMIN_API_TOKEN belum diset di server. Set env ADMIN_API_TOKEN (atau ALLOW_INSECURE_DEV=true khusus development lokal)."
+    });
+    return;
+  }
+  const header = req.headers.authorization || "";
+  const presented = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  if (!presented || !timingSafeStringEqual(presented, configured)) {
+    res.status(401).json({ success: false, error: "Unauthorized: admin token tidak valid." });
+    return;
+  }
+  next();
+}
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  const allowlist = (process.env.ALLOWED_ORIGINS || "").split(",").map((value) => value.trim()).filter(Boolean);
+  if (allowlist.includes(origin)) return true;
+  if (isInsecureDevAllowed()) {
+    try {
+      const { hostname } = new URL(origin);
+      if (hostname === "localhost" || hostname === "127.0.0.1") return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+function corsOrigin(origin, callback) {
+  callback(null, isOriginAllowed(origin));
+}
+function securityHeaders(_req, res, next) {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  next();
+}
+var rateBuckets = /* @__PURE__ */ new Map();
+function rateLimit(req, res, next) {
+  if (!req.path.startsWith("/api/")) {
+    next();
+    return;
+  }
+  const limit = Number(process.env.RATE_LIMIT_PER_MINUTE) > 0 ? Number(process.env.RATE_LIMIT_PER_MINUTE) : 600;
+  const key = req.ip || req.socket.remoteAddress || "unknown";
+  const now = Date.now();
+  let bucket = rateBuckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    bucket = { count: 0, resetAt: now + 6e4 };
+    rateBuckets.set(key, bucket);
+    if (rateBuckets.size > 1e4) {
+      for (const [k, v] of rateBuckets) if (v.resetAt <= now) rateBuckets.delete(k);
+    }
+  }
+  bucket.count += 1;
+  if (bucket.count > limit) {
+    res.setHeader("Retry-After", String(Math.ceil((bucket.resetAt - now) / 1e3)));
+    res.status(429).json({ success: false, error: "Terlalu banyak request. Coba lagi sebentar." });
+    return;
+  }
+  next();
+}
+
+// server/index.ts
 init_db();
 
 // server/services/HostStateMachineService.ts
@@ -2332,7 +2430,7 @@ var externalMappingRepository = new ExternalMappingRepository();
 init_supabaseClient();
 
 // server/services/platform/TokenEncryptionService.ts
-var import_crypto = __toESM(require("crypto"), 1);
+var import_crypto2 = __toESM(require("crypto"), 1);
 var TokenEncryptionService = class _TokenEncryptionService {
   static instance;
   encryptionKey;
@@ -2343,16 +2441,16 @@ var TokenEncryptionService = class _TokenEncryptionService {
         console.warn(
           "[TokenEncryptionService] PLATFORM_TOKEN_ENCRYPTION_KEY is not set. Using ephemeral 256-bit runtime key until persistent key is configured in environment."
         );
-        this.encryptionKey = import_crypto.default.randomBytes(32);
+        this.encryptionKey = import_crypto2.default.randomBytes(32);
       } else {
-        this.encryptionKey = import_crypto.default.createHash("sha256").update("test_non_production_token_vault_key_32b").digest();
+        this.encryptionKey = import_crypto2.default.createHash("sha256").update("test_non_production_token_vault_key_32b").digest();
       }
     } else {
       const validation = _TokenEncryptionService.validateKeyFormat(rawKey);
       if (!validation.valid && process.env.NODE_ENV === "production") {
         console.warn(`[TokenEncryptionService] Key format notice: ${validation.reason}. Deriving 256-bit SHA-256 key.`);
       }
-      this.encryptionKey = import_crypto.default.createHash("sha256").update(rawKey).digest();
+      this.encryptionKey = import_crypto2.default.createHash("sha256").update(rawKey).digest();
     }
   }
   /**
@@ -2393,8 +2491,8 @@ var TokenEncryptionService = class _TokenEncryptionService {
   encryptToken(plainText) {
     if (!plainText) return "";
     try {
-      const iv = import_crypto.default.randomBytes(12);
-      const cipher = import_crypto.default.createCipheriv("aes-256-gcm", this.encryptionKey, iv);
+      const iv = import_crypto2.default.randomBytes(12);
+      const cipher = import_crypto2.default.createCipheriv("aes-256-gcm", this.encryptionKey, iv);
       let encrypted = cipher.update(plainText, "utf8", "base64");
       encrypted += cipher.final("base64");
       const authTag = cipher.getAuthTag();
@@ -2416,7 +2514,7 @@ var TokenEncryptionService = class _TokenEncryptionService {
       const iv = Buffer.from(parts[0], "base64");
       const authTag = Buffer.from(parts[1], "base64");
       const cipherText = parts[2];
-      const decipher = import_crypto.default.createDecipheriv("aes-256-gcm", this.encryptionKey, iv);
+      const decipher = import_crypto2.default.createDecipheriv("aes-256-gcm", this.encryptionKey, iv);
       decipher.setAuthTag(authTag);
       let decrypted = decipher.update(cipherText, "base64", "utf8");
       decrypted += decipher.final("utf8");
@@ -2882,8 +2980,8 @@ var GeminiService = class {
   constructor() {
     this.ensureClient();
   }
-  ensureClient(apiKeyOverride) {
-    const apiKey = process.env.GEMINI_API_KEY?.trim() || apiKeyOverride?.trim() || "";
+  ensureClient() {
+    const apiKey = process.env.GEMINI_API_KEY?.trim() || "";
     if (!apiKey) return null;
     if (this.client && this.initializedKey === apiKey) {
       return this.client;
@@ -2939,7 +3037,7 @@ var GeminiService = class {
    * - Easy for TTS (no markdown, no bullets)
    * - Grounded in verified Product DB data
    */
-  async generateStructuredResponse(customerQuery, verifiedFacts, rules, contextSummary, apiKeyOverride) {
+  async generateStructuredResponse(customerQuery, verifiedFacts, rules, contextSummary) {
     const lower = customerQuery.toLowerCase();
     let cacheIntent = "GENERAL_QUESTION";
     if (lower.includes("harga") || lower.includes("berapa") || lower.includes("rp")) cacheIntent = "PRICE_QUESTION";
@@ -2959,7 +3057,7 @@ var GeminiService = class {
       this.lastCallSource = "FALLBACK";
       return this.getDeterministicFallback(customerQuery, verifiedFacts);
     }
-    const client = this.ensureClient(apiKeyOverride);
+    const client = this.ensureClient();
     if (process.env.NODE_ENV !== "test" && client) {
       const prompt = `You are Sari, an energetic Indonesian AI live commerce host.
 Authoritative facts (MUST NOT BE CONTRADICTED):
@@ -3700,8 +3798,7 @@ var ConversationOrchestrator = class {
         shipping: "Pengiriman setiap hari, ready COD ke seluruh Indonesia"
       },
       rulesList,
-      contextSummary,
-      message.apiKeyOverride
+      contextSummary
     );
     const guardrailResult = guardrailService.auditResponse(structuredAi.response, verifiedFacts);
     const finalAnswer = guardrailResult.sanitizedText;
@@ -6434,7 +6531,7 @@ var TikTokCapabilityDiscoveryService = class _TikTokCapabilityDiscoveryService {
 var tiktokCapabilityDiscoveryService = TikTokCapabilityDiscoveryService.getInstance();
 
 // server/services/platform/PlatformAuthProvider.ts
-var import_crypto2 = __toESM(require("crypto"), 1);
+var import_crypto3 = __toESM(require("crypto"), 1);
 init_db();
 var RealAndMockPlatformAuthProvider = class _RealAndMockPlatformAuthProvider {
   static instance;
@@ -6477,7 +6574,7 @@ var RealAndMockPlatformAuthProvider = class _RealAndMockPlatformAuthProvider {
    * Generates official authorization URL with CSRF state protection.
    */
   async getAuthorizationUrl(platform, state) {
-    const csrfState = state || import_crypto2.default.randomBytes(16).toString("hex");
+    const csrfState = state || import_crypto3.default.randomBytes(16).toString("hex");
     this.pendingOAuthStates.set(csrfState, {
       platform,
       expiresAt: Date.now() + 10 * 60 * 1e3
@@ -6498,7 +6595,7 @@ var RealAndMockPlatformAuthProvider = class _RealAndMockPlatformAuthProvider {
         const timestamp = Math.floor(Date.now() / 1e3);
         const path = "/api/v2/shop/auth_partner";
         const baseString = `${creds.partnerId}${path}${timestamp}`;
-        const sign = import_crypto2.default.createHmac("sha256", creds.partnerKey).update(baseString).digest("hex");
+        const sign = import_crypto3.default.createHmac("sha256", creds.partnerKey).update(baseString).digest("hex");
         return `https://partner.shopeemobile.com${path}?partner_id=${creds.partnerId}&timestamp=${timestamp}&sign=${sign}&redirect=${encodeURIComponent(creds.redirectUri || "")}&state=${csrfState}`;
       }
       if (isProd) {
@@ -6887,8 +6984,8 @@ var ConnectionVerificationService = class _ConnectionVerificationService {
         capsVerified[c.capability] = c.status;
       });
     }
-    const rateLimit = platformRateLimiter.checkLimit(platform);
-    if (!rateLimit.allowed) {
+    const rateLimit2 = platformRateLimiter.checkLimit(platform);
+    if (!rateLimit2.allowed) {
       return {
         platform,
         result: "FAIL",
@@ -6897,7 +6994,7 @@ var ConnectionVerificationService = class _ConnectionVerificationService {
         apiReachability: false,
         authorizedResources,
         capabilitiesVerified: capsVerified,
-        error: `Platform ${platform} is currently rate-limited. Retry after ${Math.ceil(rateLimit.retryAfterMs / 1e3)}s`,
+        error: `Platform ${platform} is currently rate-limited. Retry after ${Math.ceil(rateLimit2.retryAfterMs / 1e3)}s`,
         latencyMs: null,
         timestamp: now
       };
@@ -6966,10 +7063,10 @@ var ConnectionVerificationService = class _ConnectionVerificationService {
 var connectionVerificationService = ConnectionVerificationService.getInstance();
 
 // server/services/platform/TikTokShopAuthProvider.ts
-var import_crypto4 = __toESM(require("crypto"), 1);
+var import_crypto5 = __toESM(require("crypto"), 1);
 
 // server/services/platform/OAuthStateService.ts
-var import_crypto3 = __toESM(require("crypto"), 1);
+var import_crypto4 = __toESM(require("crypto"), 1);
 init_db();
 var OAuthStateService = class _OAuthStateService {
   static instance;
@@ -6991,7 +7088,7 @@ var OAuthStateService = class _OAuthStateService {
    * Associates state with platform, timestamps, and single-use flag.
    */
   generateState(platform, metadata, customTtlMs) {
-    const state = import_crypto3.default.randomBytes(32).toString("hex");
+    const state = import_crypto4.default.randomBytes(32).toString("hex");
     const now = Date.now();
     const ttl = customTtlMs ?? this.defaultTtlMs;
     this.states.set(state, {
@@ -7108,7 +7205,7 @@ var TikTokShopAuthProvider = class _TikTokShopAuthProvider {
       signStr += `${key}${params[key]}`;
     }
     signStr += body + appSecret;
-    return import_crypto4.default.createHmac("sha256", appSecret).update(signStr).digest("hex");
+    return import_crypto5.default.createHmac("sha256", appSecret).update(signStr).digest("hex");
   }
   /**
    * Generates official TikTok Shop Partner Center authorization URL with OAuth state.
@@ -7547,7 +7644,7 @@ var TikTokShopAuthProvider = class _TikTokShopAuthProvider {
 var tikTokShopAuthProvider = TikTokShopAuthProvider.getInstance();
 
 // server/services/platform/ShopeeAuthProvider.ts
-var import_crypto5 = __toESM(require("crypto"), 1);
+var import_crypto6 = __toESM(require("crypto"), 1);
 init_db();
 var ShopeeAuthProvider = class _ShopeeAuthProvider {
   static instance;
@@ -7581,7 +7678,7 @@ var ShopeeAuthProvider = class _ShopeeAuthProvider {
    */
   generatePartnerSignature(partnerId, partnerKey, path, timestamp) {
     const baseString = `${partnerId}${path}${timestamp}`;
-    return import_crypto5.default.createHmac("sha256", partnerKey).update(baseString).digest("hex");
+    return import_crypto6.default.createHmac("sha256", partnerKey).update(baseString).digest("hex");
   }
   /**
    * Generates official Shopee Open Platform v2 authorization URL with HMAC signature and state.
@@ -8572,16 +8669,16 @@ var TikTokPlatformAdapter = class {
   }
   async healthCheck() {
     const { platformRateLimiter: platformRateLimiter2 } = await Promise.resolve().then(() => (init_PlatformRateLimiter(), PlatformRateLimiter_exports));
-    const rateLimit = platformRateLimiter2.checkLimit("TIKTOK");
+    const rateLimit2 = platformRateLimiter2.checkLimit("TIKTOK");
     const caps = {};
     this.capabilities.forEach((val, key) => {
       caps[key] = val.status;
     });
-    if (!rateLimit.allowed) {
+    if (!rateLimit2.allowed) {
       return {
         healthy: false,
         latencyMs: 0,
-        message: `RATE_LIMITED: Throttled by TikTok Open API. Paused for ${Math.ceil(rateLimit.retryAfterMs / 1e3)}s`,
+        message: `RATE_LIMITED: Throttled by TikTok Open API. Paused for ${Math.ceil(rateLimit2.retryAfterMs / 1e3)}s`,
         capabilities: caps
       };
     }
@@ -8902,16 +8999,16 @@ var ShopeePlatformAdapter = class {
   }
   async healthCheck() {
     const { platformRateLimiter: platformRateLimiter2 } = await Promise.resolve().then(() => (init_PlatformRateLimiter(), PlatformRateLimiter_exports));
-    const rateLimit = platformRateLimiter2.checkLimit("SHOPEE");
+    const rateLimit2 = platformRateLimiter2.checkLimit("SHOPEE");
     const caps = {};
     this.capabilities.forEach((val, key) => {
       caps[key] = val.status;
     });
-    if (!rateLimit.allowed) {
+    if (!rateLimit2.allowed) {
       return {
         healthy: false,
         latencyMs: 0,
-        message: `RATE_LIMITED: Throttled by Shopee Open Platform API. Paused for ${Math.ceil(rateLimit.retryAfterMs / 1e3)}s`,
+        message: `RATE_LIMITED: Throttled by Shopee Open Platform API. Paused for ${Math.ceil(rateLimit2.retryAfterMs / 1e3)}s`,
         capabilities: caps
       };
     }
@@ -9750,8 +9847,13 @@ var CommerceSyncWorker = class _CommerceSyncWorker {
 var commerceSyncWorker = CommerceSyncWorker.getInstance();
 
 // server/services/platform/PlatformWebhookService.ts
-var import_crypto6 = __toESM(require("crypto"), 1);
+var import_crypto7 = __toESM(require("crypto"), 1);
 init_db();
+function timingSafeHexEqual(a, b) {
+  const digestA = import_crypto7.default.createHash("sha256").update(a).digest();
+  const digestB = import_crypto7.default.createHash("sha256").update(b).digest();
+  return import_crypto7.default.timingSafeEqual(digestA, digestB);
+}
 var PlatformWebhookService = class _PlatformWebhookService {
   static instance;
   // Idempotency cache: eventId -> timestamp
@@ -9802,8 +9904,10 @@ var PlatformWebhookService = class _PlatformWebhookService {
       return { valid: true, verificationStatus: "NOT_CONFIGURED" };
     }
     const payloadString = typeof payload === "string" ? payload : JSON.stringify(payload);
-    const computedHmac = import_crypto6.default.createHmac("sha256", secret).update(payloadString).digest("hex");
-    if (signature !== computedHmac && signature !== `mock_valid_${platform.toLowerCase()}`) {
+    const computedHmac = import_crypto7.default.createHmac("sha256", secret).update(payloadString).digest("hex");
+    const mockAllowed = !isProd && (process.env.NODE_ENV === "test" || process.env.ALLOW_INSECURE_DEV === "true");
+    const signatureOk = timingSafeHexEqual(signature, computedHmac) || mockAllowed && signature === `mock_valid_${platform.toLowerCase()}`;
+    if (!signatureOk) {
       db.logAudit("WEBHOOK_REJECTED", "SECURITY", `Webhook signature mismatch for ${platform}`);
       return { valid: false, reason: "SIGNATURE_MISMATCH", verificationStatus: "INVALID" };
     }
@@ -11529,11 +11633,10 @@ var SmartQaPickerService = class _SmartQaPickerService {
         customerId: `cust-${(winner.handle || winner.author).replace("@", "").toLowerCase()}`,
         platform: winner.platform === "Shopee" ? "Shopee" : "TikTok",
         sku: options?.sku || db.session.current_sku || "SKU-001",
-        skipTtsDelay: true,
-        apiKeyOverride: options?.apiKeyOverride
+        skipTtsDelay: true
       }
     );
-    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim() || options?.apiKeyOverride?.trim());
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
     const mode = geminiService.lastCallSource === "GEMINI_LIVE" || hasGeminiKey && !quotaExhausted ? "GEMINI_FREE_TIER" : "LOCAL_RAG_FALLBACK";
     return {
       answered: true,
@@ -11626,23 +11729,18 @@ if (process.env.NODE_ENV !== "test") {
 }
 var app = (0, import_express.default)();
 var PORT = process.env.PORT || 3e3;
-app.use((0, import_cors.default)());
-app.use(import_express.default.json());
+app.set("trust proxy", 1);
+app.use(securityHeaders);
+app.use((0, import_cors.default)({ origin: corsOrigin }));
+app.use(import_express.default.json({ limit: "10mb" }));
+app.use(rateLimit);
+app.use(requireAdminAuth);
 app.get("/api/db/status", async (req, res) => {
   const status = await supabaseManager.checkConnectivity();
   res.json({ success: true, ...status });
 });
 app.get("/api/health", (req, res) => {
-  res.json({
-    status: "ONLINE",
-    version: "2.4.0",
-    timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-    session: db.session,
-    aiHost: {
-      state: hostStateMachineService.getState(),
-      isOnline: db.session.is_ai_host_on
-    }
-  });
+  res.json({ status: "ONLINE", version: "2.4.0", timestamp: (/* @__PURE__ */ new Date()).toISOString() });
 });
 app.post("/api/chat", async (req, res) => {
   try {
@@ -11650,7 +11748,6 @@ app.post("/api/chat", async (req, res) => {
     if (!message) {
       return res.status(400).json({ error: "message is required" });
     }
-    const headerKey = typeof req.headers["x-gemini-api-key"] === "string" ? req.headers["x-gemini-api-key"].trim() : void 0;
     const result = await conversationOrchestrator.handleCustomerMessage(
       db.session.id,
       {
@@ -11660,8 +11757,7 @@ app.post("/api/chat", async (req, res) => {
         customerId: customerId || `cust-${(handle || "viewer").replace("@", "")}`,
         platform: platform || "TikTok",
         sku: sku || db.session.current_sku,
-        skipTtsDelay: skipTtsDelay ?? true,
-        apiKeyOverride: headerKey
+        skipTtsDelay: skipTtsDelay ?? true
       }
     );
     res.json({
@@ -12044,9 +12140,8 @@ app.get("/api/avatar/cloud-status", (_req, res) => {
 });
 app.post("/api/avatar/generate-reply", async (req, res) => {
   try {
-    const { lastFrameDataUrl, replyText, sku, engine, workerUrl } = req.body || {};
-    const headerHfToken = typeof req.headers["x-hf-token"] === "string" ? req.headers["x-hf-token"].trim() : "";
-    const hfToken = headerHfToken || process.env.HF_TOKEN?.trim() || "";
+    const { lastFrameDataUrl, replyText, sku, engine } = req.body || {};
+    const hfToken = process.env.HF_TOKEN?.trim() || "";
     const selectedEngine = typeof engine === "string" && engine.trim() ? engine.trim() : hfToken ? "huggingface_longcat" : process.env.VIDEO_GEN_WEBHOOK_URL?.trim() ? "custom_cloud_webhook" : "audio_last_scene";
     if (selectedEngine === "audio_last_scene") {
       return res.json({
@@ -12157,7 +12252,7 @@ app.post("/api/avatar/generate-reply", async (req, res) => {
         message: `Rendering video Last Scene di ${space.label} (100% Cloud)...`
       });
     }
-    const targetWorker = typeof workerUrl === "string" && workerUrl.trim() ? workerUrl.trim() : process.env.VIDEO_GEN_WEBHOOK_URL?.trim() || "";
+    const targetWorker = process.env.VIDEO_GEN_WEBHOOK_URL?.trim() || "";
     if (!targetWorker) {
       return res.json({
         success: true,
@@ -12231,8 +12326,7 @@ app.post("/api/avatar/generate-reply", async (req, res) => {
 app.post("/api/avatar/generate-reply/poll", async (req, res) => {
   try {
     const { spaceBase, endpointName, eventId } = req.body || {};
-    const headerHfToken = typeof req.headers["x-hf-token"] === "string" ? req.headers["x-hf-token"].trim() : "";
-    const hfToken = headerHfToken || process.env.HF_TOKEN?.trim() || "";
+    const hfToken = process.env.HF_TOKEN?.trim() || "";
     const allowedSpaces = Object.values(CLOUD_GPU_SPACES).map((s) => s.spaceBase);
     if (!allowedSpaces.includes(spaceBase) || !endpointName || !eventId) {
       return res.status(400).json({ success: false, error: "Invalid cloud GPU job descriptor" });
@@ -12971,13 +13065,13 @@ app.post("/api/scheduler/trigger", async (req, res) => {
   const schedulerSecret = process.env.SCHEDULER_SECRET_TOKEN?.trim();
   const headerToken = req.headers["x-scheduler-token"] || (req.headers["authorization"]?.startsWith("Bearer ") ? req.headers["authorization"].substring(7) : null);
   const timestampHeader = req.headers["x-scheduler-timestamp"];
-  if (process.env.NODE_ENV === "production" && !schedulerSecret) {
-    return res.status(500).json({
+  if (!schedulerSecret && !isInsecureDevAllowed()) {
+    return res.status(503).json({
       success: false,
-      error: "CONFIGURATION_ERROR: SCHEDULER_SECRET_TOKEN is REQUIRED in production (minimum 32 characters)."
+      error: "CONFIGURATION_ERROR: SCHEDULER_SECRET_TOKEN belum diset di server."
     });
   }
-  if (schedulerSecret && (!headerToken || headerToken !== schedulerSecret)) {
+  if (schedulerSecret && (!headerToken || !timingSafeStringEqual(String(headerToken), schedulerSecret))) {
     return res.status(401).json({ success: false, error: "UNAUTHORIZED_SCHEDULER_REQUEST: Invalid or missing scheduler token" });
   }
   if (timestampHeader) {
@@ -13054,11 +13148,9 @@ app.post("/api/qa-picker/enqueue", (req, res) => {
 app.post("/api/qa-picker/pick", async (req, res) => {
   try {
     const { sku, force } = req.body || {};
-    const headerKey = typeof req.headers["x-gemini-api-key"] === "string" ? req.headers["x-gemini-api-key"].trim() : void 0;
     const result = await smartQaPickerService.pickBestAndAnswer({
       sku,
-      force: Boolean(force),
-      apiKeyOverride: headerKey
+      force: Boolean(force)
     });
     res.json({
       success: true,

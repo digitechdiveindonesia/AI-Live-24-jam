@@ -251,7 +251,7 @@ export class SmartQaPickerService {
     };
   }
 
-  public async pickBestAndAnswer(options?: { sku?: string; force?: boolean; apiKeyOverride?: string }): Promise<PickAnswerResult> {
+  public async pickBestAndAnswer(options?: { sku?: string; force?: boolean }): Promise<PickAnswerResult> {
     const now = Date.now();
     this.pruneRecentlyAnswered(now);
 
@@ -311,12 +311,11 @@ export class SmartQaPickerService {
         customerId: `cust-${(winner.handle || winner.author).replace('@', '').toLowerCase()}`,
         platform: (winner.platform === 'Shopee' ? 'Shopee' : 'TikTok'),
         sku: options?.sku || db.session.current_sku || 'SKU-001',
-        skipTtsDelay: true,
-        apiKeyOverride: options?.apiKeyOverride
+        skipTtsDelay: true
       }
     );
 
-    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim() || options?.apiKeyOverride?.trim());
+    const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY?.trim());
     const mode = (geminiService.lastCallSource === 'GEMINI_LIVE' || (hasGeminiKey && !quotaExhausted))
       ? 'GEMINI_FREE_TIER'
       : 'LOCAL_RAG_FALLBACK';

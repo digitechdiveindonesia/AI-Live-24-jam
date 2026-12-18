@@ -140,8 +140,8 @@ export class GeminiService {
     this.ensureClient();
   }
 
-  private ensureClient(apiKeyOverride?: string): GoogleGenAI | null {
-    const apiKey = (process.env.GEMINI_API_KEY?.trim() || apiKeyOverride?.trim() || '');
+  private ensureClient(): GoogleGenAI | null {
+    const apiKey = process.env.GEMINI_API_KEY?.trim() || '';
     if (!apiKey) return null;
     if (this.client && this.initializedKey === apiKey) {
       return this.client;
@@ -217,8 +217,7 @@ export class GeminiService {
       shipping: string;
     },
     rules: string[],
-    contextSummary?: string,
-    apiKeyOverride?: string
+    contextSummary?: string
   ): Promise<GeminiStructuredResponse> {
     // 1. Identify intent for response caching
     const lower = customerQuery.toLowerCase();
@@ -249,7 +248,7 @@ export class GeminiService {
       return this.getDeterministicFallback(customerQuery, verifiedFacts);
     }
 
-    const client = this.ensureClient(apiKeyOverride);
+    const client = this.ensureClient();
     if (process.env.NODE_ENV !== 'test' && client) {
       const prompt = `You are Sari, an energetic Indonesian AI live commerce host.
 Authoritative facts (MUST NOT BE CONTRADICTED):

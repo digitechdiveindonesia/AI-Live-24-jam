@@ -13,6 +13,7 @@ import { AnalyticsPage } from './pages/AnalyticsPage';
 import { SystemPage } from './pages/SystemPage';
 import { BroadcastStagePage } from './pages/BroadcastStagePage';
 import { BroadcastSession, ProductItem, LiveChatMessage } from './types';
+import { apiFetch, getAdminToken, setAdminToken, clearAdminToken, AUTH_REQUIRED_EVENT } from './utils/api';
 
 // Bootstrap session baseline reset for REAL TEST MODE (zero baseline metrics)
 const BOOTSTRAP_SESSION: BroadcastSession = {
@@ -63,11 +64,52 @@ export const App: React.FC = () => {
   const [scriptBlocks, setScriptBlocks] = useState<any[]>([]);
   const [recentEvents, setRecentEvents] = useState<any[]>([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [authenticated, setAuthenticated] = useState<boolean>(() => Boolean(getAdminToken()));
+  const [loginToken, setLoginToken] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
+
+  useEffect(() => {
+    const onAuthRequired = () => setAuthenticated(false);
+    window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+    return () => window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+  }, []);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginBusy(true);
+    setLoginError('');
+    setAdminToken(loginToken);
+    try {
+      const res = await apiFetch('/api/session/status');
+      if (res.ok) {
+        setAuthenticated(true);
+        setLoginToken('');
+      } else if (res.status === 503) {
+        clearAdminToken();
+        setLoginError('Server belum dikonfigurasi: set env ADMIN_API_TOKEN di Vercel lalu redeploy.');
+      } else {
+        clearAdminToken();
+        setLoginError('Token admin salah. Coba lagi.');
+      }
+    } catch {
+      clearAdminToken();
+      setLoginError('Tidak bisa menghubungi server.');
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  const handleLogout = () => {
+    clearAdminToken();
+    setAuthenticated(false);
+  };
 
   // 1. Fetch Real Backend Data on Mount
   useEffect(() => {
+    if (!authenticated) return;
     // A. Fetch Authoritative Products
-    fetch('/api/products')
+    apiFetch('/api/products')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.products && data.products.length > 0) {
@@ -96,7 +138,7 @@ export const App: React.FC = () => {
       .catch(err => console.warn('[App] Could not load products:', err));
 
     // B. Fetch Live Session State
-    fetch('/api/session/status')
+    apiFetch('/api/session/status')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.session) {
@@ -119,7 +161,7 @@ export const App: React.FC = () => {
       .catch(err => console.warn('[App] Could not load session status:', err));
 
     // C. Fetch Conversations
-    fetch('/api/conversations')
+    apiFetch('/api/conversations')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.conversations) {
@@ -153,7 +195,7 @@ export const App: React.FC = () => {
       .catch(err => console.warn('[App] Could not load conversations:', err));
 
     // D. Fetch Selling Scripts
-    fetch('/api/scripts')
+    apiFetch('/api/scripts')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.scriptBlocks) {
@@ -171,7 +213,7 @@ export const App: React.FC = () => {
 
     // E. Fetch Events
     const fetchEvents = () => {
-      fetch('/api/events')
+      apiFetch('/api/events')
         .then(res => res.json())
         .then(data => {
           if (data.auditLogs) {
@@ -190,7 +232,7 @@ export const App: React.FC = () => {
 
     // Periodic Real-Time Sync Loop
     const syncTimer = setInterval(() => {
-      fetch('/api/session/status')
+      apiFetch('/api/session/status')
         .then(res => res.json())
         .then(data => {
           if (data.success && data.session) {
@@ -215,11 +257,11 @@ export const App: React.FC = () => {
     }, 4000);
 
     return () => clearInterval(syncTimer);
-  }, []);
+  }, [authenticated]);
 
   const handleStartLive = async () => {
     try {
-      const res = await fetch('/api/session/start', {
+      const res = await apiFetch('/api/session/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -244,7 +286,7 @@ export const App: React.FC = () => {
 
   const handleStopLive = async () => {
     try {
-      const res = await fetch('/api/session/stop', {
+      const res = await apiFetch('/api/session/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'OPERATOR_STOP' })
@@ -265,7 +307,7 @@ export const App: React.FC = () => {
 
   const handleToggleAi = async () => {
     try {
-      const res = await fetch('/api/host/toggle', { method: 'POST' });
+      const res = await apiFetch('/api/host/toggle', { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setSession(prev => ({
@@ -283,7 +325,7 @@ export const App: React.FC = () => {
     const isPaused = session.isPaused;
     const endpoint = isPaused ? '/api/session/resume' : '/api/session/pause';
     try {
-      const res = await fetch(endpoint, { method: 'POST' });
+      const res = await apiFetch(endpoint, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setSession(prev => ({ ...prev, isPaused: !isPaused }));
@@ -295,7 +337,7 @@ export const App: React.FC = () => {
 
   const handleToggleMic = async () => {
     try {
-      const res = await fetch('/api/host/takeover', { method: 'POST' });
+      const res = await apiFetch('/api/host/takeover', { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setSession(prev => ({
@@ -311,7 +353,7 @@ export const App: React.FC = () => {
 
   const handleEmergencyStop = async () => {
     try {
-      await fetch('/api/session/stop', {
+      await apiFetch('/api/session/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'EMERGENCY_HALT', cancelCurrentResponse: true })
@@ -329,7 +371,7 @@ export const App: React.FC = () => {
 
   const handleSendMessage = async (text: string) => {
     try {
-      const res = await fetch('/api/chat', {
+      const res = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -365,7 +407,7 @@ export const App: React.FC = () => {
 
   const handleUpdateStock = async (sku: string, newStock: number) => {
     try {
-      await fetch(`/api/products/${sku}/stock`, {
+      await apiFetch(`/api/products/${sku}/stock`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ newStock })
@@ -394,13 +436,38 @@ export const App: React.FC = () => {
     const target = scriptBlocks.find(b => b.id === id);
     setScriptBlocks(prev => prev.map(b => ({ ...b, isActive: b.id === id })));
     if (target?.step) {
-      fetch('/api/host/step', {
+      apiFetch('/api/host/step', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ step: target.step })
       }).catch(() => {});
     }
   };
+
+  if (!authenticated) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-[#0B0F19] text-[#F1F5F9] px-4">
+        <form onSubmit={handleLogin} className="w-full max-w-sm bg-[#111827] border border-slate-700 rounded-2xl p-6 space-y-4">
+          <div>
+            <h1 className="text-lg font-bold">AI Live Commerce</h1>
+            <p className="text-xs text-slate-400 mt-1">Masukkan token admin untuk membuka dashboard. Token disimpan hanya selama tab ini terbuka.</p>
+          </div>
+          <input
+            type="password"
+            value={loginToken}
+            onChange={(e) => setLoginToken(e.target.value)}
+            placeholder="Token admin (ADMIN_API_TOKEN)"
+            autoComplete="current-password"
+            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2.5 text-sm text-slate-200"
+          />
+          {loginError && <p className="text-xs text-rose-300">{loginError}</p>}
+          <button type="submit" disabled={loginBusy || !loginToken.trim()} className="w-full bg-cyan-500 text-slate-950 font-semibold rounded-lg px-3 py-2.5 text-sm disabled:opacity-50">
+            {loginBusy ? 'Memeriksa...' : 'Masuk'}
+          </button>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <BrowserRouter>
@@ -425,6 +492,7 @@ export const App: React.FC = () => {
             onTogglePause={handleTogglePause}
             onToggleMic={handleToggleMic}
             onEmergencyStop={handleEmergencyStop}
+            onLogout={handleLogout}
           />
 
           {/* Views */}

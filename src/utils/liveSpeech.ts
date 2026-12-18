@@ -1,3 +1,4 @@
+import { apiFetch } from './api';
 /**
  * Free Indonesian Live Speech Engine for Chrome Mobile & Desktop.
  * 1. Primary: Backend Edge Neural TTS (/api/tts/speak -> id-ID-GadisNeural MP3, cached, Rp0).
@@ -65,7 +66,7 @@ class LiveSpeechPlayer {
     try {
       let audioUrl = this.audioUrlCache.get(cacheKey);
       if (!audioUrl) {
-        const res = await fetch('/api/tts/speak', {
+        const res = await apiFetch('/api/tts/speak', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: cleanText, voice })

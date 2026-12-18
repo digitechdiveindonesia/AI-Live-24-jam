@@ -24,6 +24,7 @@ import {
 import { BroadcastSession, ProductItem } from '../types';
 import { liveSpeechPlayer } from '../utils/liveSpeech';
 import { saveLocalVideoBlob, loadLocalVideoBlobUrl, clearLocalVideoBlobs } from '../utils/localVideoStore';
+import { apiFetch } from '../utils/api';
 
 interface BroadcastStagePageProps {
   session: BroadcastSession;
@@ -45,10 +46,13 @@ interface StageQuestion {
 }
 
 const PRODUCT_VIDEOS_STORAGE_KEY = 'sarai_product_videos_v1';
-const WORKER_URL_STORAGE_KEY = 'sarai_cloud_video_api_v1';
 const CLOUD_ENGINE_STORAGE_KEY = 'sarai_cloud_video_engine_v1';
-const HF_TOKEN_STORAGE_KEY = 'sarai_hf_token_local';
-const GEMINI_KEY_STORAGE = 'sarai_gemini_api_key_local';
+// Kunci lama yang pernah disimpan di browser dibersihkan; secret kini hanya di server.
+try {
+  localStorage.removeItem('sarai_hf_token_local');
+  localStorage.removeItem('sarai_gemini_api_key_local');
+  localStorage.removeItem('sarai_cloud_video_api_v1');
+} catch { /* ignore */ }
 const DEFAULT_LOOP_VIDEO = '/sari-idle.mp4';
 
 function normalizeVideoUrl(raw: string): string {
@@ -120,34 +124,10 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     }
   });
 
-  // Optional browser-stored free HuggingFace Token (or set HF_TOKEN permanently on Vercel)
-  const [localHfToken, setLocalHfToken] = useState<string>(() => {
-    try {
-      return localStorage.getItem(HF_TOKEN_STORAGE_KEY) || '';
-    } catch {
-      return '';
-    }
-  });
 
-  // Optional Custom Full-Cloud HTTPS Video API URL
-  const [videoWorkerUrl, setVideoWorkerUrl] = useState<string>(() => {
-    try {
-      return localStorage.getItem(WORKER_URL_STORAGE_KEY) || '';
-    } catch {
-      return '';
-    }
-  });
 
   const [cloudStatus, setCloudStatus] = useState<{ hfTokenConfigured?: boolean; customWebhookConfigured?: boolean } | null>(null);
 
-  // Optional browser-local Gemini API Key
-  const [localGeminiKey, setLocalGeminiKey] = useState<string>(() => {
-    try {
-      return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
-    } catch {
-      return '';
-    }
-  });
 
   // Last-Scene Capture + Generated Reply Video overlay state
   const [capturedLastFrame, setCapturedLastFrame] = useState<string | null>(null);
@@ -279,7 +259,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   };
 
   const fetchQaStatus = () => {
-    fetch('/api/qa-picker/status')
+    apiFetch('/api/qa-picker/status')
       .then(res => res.json())
       .then(data => {
         if (data.success) setQaStatus(data);
@@ -289,7 +269,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
 
   useEffect(() => {
     fetchQaStatus();
-    fetch('/api/avatar/cloud-status')
+    apiFetch('/api/avatar/cloud-status')
       .then(res => res.json())
       .then(data => {
         if (data.success) setCloudStatus(data);
@@ -352,35 +332,8 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     }
   };
 
-  const handleSaveHfToken = (val: string) => {
-    setLocalHfToken(val);
-    try {
-      if (val.trim()) localStorage.setItem(HF_TOKEN_STORAGE_KEY, val.trim());
-      else localStorage.removeItem(HF_TOKEN_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
-  };
 
-  const handleSaveWorkerUrl = (val: string) => {
-    setVideoWorkerUrl(val);
-    try {
-      if (val.trim()) localStorage.setItem(WORKER_URL_STORAGE_KEY, val.trim());
-      else localStorage.removeItem(WORKER_URL_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
-  };
 
-  const handleSaveLocalGeminiKey = (val: string) => {
-    setLocalGeminiKey(val);
-    try {
-      if (val.trim()) localStorage.setItem(GEMINI_KEY_STORAGE, val.trim());
-      else localStorage.removeItem(GEMINI_KEY_STORAGE);
-    } catch {
-      // ignore
-    }
-  };
 
   const speakText = async (text: string) => {
     const engine = await liveSpeechPlayer.speak(text, {
@@ -434,10 +387,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     try {
       setIsGeneratingVideo(true);
       const genHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (localHfToken.trim()) {
-        genHeaders['x-hf-token'] = localHfToken.trim();
-      }
-      const genRes = await fetch('/api/avatar/generate-reply', {
+      const genRes = await apiFetch('/api/avatar/generate-reply', {
         method: 'POST',
         headers: genHeaders,
         body: JSON.stringify({
@@ -445,7 +395,6 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
           lastFrameDataUrl: lastFrame,
           replyText: reply,
           engine: cloudVideoEngine,
-          workerUrl: videoWorkerUrl.trim() || undefined
         })
       });
       const genData = await genRes.json();
@@ -458,7 +407,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
         setCurrentStep('RENDERING CLOUD ZEROGPU...');
         setQaBanner(genData.message || 'Rendering video Last Scene di HuggingFace ZeroGPU Cloud...');
         for (let attempt = 0; attempt < 5; attempt++) {
-          const pollRes = await fetch('/api/avatar/generate-reply/poll', {
+          const pollRes = await apiFetch('/api/avatar/generate-reply/poll', {
             method: 'POST',
             headers: genHeaders,
             body: JSON.stringify(genData.job)
@@ -507,10 +456,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     if (answeringRef.current) return false;
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (localGeminiKey.trim()) {
-        headers['x-gemini-api-key'] = localGeminiKey.trim();
-      }
-      const res = await fetch('/api/qa-picker/pick', {
+      const res = await apiFetch('/api/qa-picker/pick', {
         method: 'POST',
         headers,
         body: JSON.stringify({ sku: currentProduct.sku, force })
@@ -567,7 +513,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     }
 
     try {
-      const res = await fetch('/api/selling-loop/step', {
+      const res = await apiFetch('/api/selling-loop/step', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ skipDelay: true, forceSku: currentProduct.sku })
@@ -620,7 +566,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
 
     setViewerInput('');
     try {
-      const enq = await fetch('/api/qa-picker/enqueue', {
+      const enq = await apiFetch('/api/qa-picker/enqueue', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -648,7 +594,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
 
   const handleSimulateBurst = async () => {
     try {
-      const res = await fetch('/api/qa-picker/simulate-burst', { method: 'POST' });
+      const res = await apiFetch('/api/qa-picker/simulate-burst', { method: 'POST' });
       const data = await res.json();
       if (data.status) setQaStatus({ success: true, ...data.status });
       if (data.result) {
@@ -666,7 +612,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const handleToggleSimulatedQuota = async () => {
     const nextExhausted = !qaStatus?.geminiQuota?.simulatedExhausted;
     try {
-      const res = await fetch('/api/qa-picker/simulate-quota-limit', {
+      const res = await apiFetch('/api/qa-picker/simulate-quota-limit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ exhausted: nextExhausted })
@@ -690,7 +636,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
 
   const handleUpdateQaConfig = async (patch: Record<string, any>) => {
     try {
-      const res = await fetch('/api/qa-picker/config', {
+      const res = await apiFetch('/api/qa-picker/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch)
@@ -740,13 +686,13 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
           <button
             onClick={() => setShowKeyPanel(!showKeyPanel)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
-              localGeminiKey || qaStatus?.geminiQuota?.configured
+              qaStatus?.geminiQuota?.configured
                 ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
                 : 'bg-slate-900 text-amber-300 border-slate-700'
             }`}
           >
             <KeyRound className="w-3.5 h-3.5" />
-            <span>{localGeminiKey || qaStatus?.geminiQuota?.configured ? 'Gemini Live ON' : 'Gemini Key'}</span>
+            <span>{qaStatus?.geminiQuota?.configured ? 'Gemini Live ON' : 'Gemini Key'}</span>
           </button>
 
           <div className="flex bg-slate-900 border border-slate-700 rounded-lg p-0.5 text-xs">
@@ -795,34 +741,17 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
             <div>
               <h3 className="text-xs font-bold text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
                 <KeyRound className="w-4 h-4" />
-                <span>Status Gemini Live ({qaStatus?.geminiQuota?.configured ? 'Aktif dari Server Vercel' : 'Opsional Browser Key'})</span>
+                <span>Status Gemini Live ({qaStatus?.geminiQuota?.configured ? 'Diatur di server' : 'Belum diatur di server'})</span>
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">
                 {qaStatus?.geminiQuota?.configured
                   ? 'GEMINI_API_KEY sudah aktif permanen di Server Vercel (semua HP/PC otomatis tersambung).'
-                  : 'Paste Gemini API Key di sini untuk tes lokal di browser ini, atau pasang di Vercel Environment Variables.'}
+                  : 'GEMINI_API_KEY belum diatur. Set di Vercel Environment Variables lalu redeploy — kunci tidak pernah dimasukkan lewat browser.'}
               </p>
             </div>
             <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">
               AI Source: {lastAiSource}
             </span>
-          </div>
-          <div className="flex gap-2">
-            <input
-              type="password"
-              value={localGeminiKey}
-              onChange={(e) => handleSaveLocalGeminiKey(e.target.value)}
-              placeholder="Opsional override Gemini API Key..."
-              className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 font-mono"
-            />
-            {localGeminiKey && (
-              <button
-                onClick={() => handleSaveLocalGeminiKey('')}
-                className="px-3 py-2 rounded-lg bg-slate-800 text-xs text-rose-300 border border-slate-700"
-              >
-                Hapus
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -916,15 +845,15 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
               <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${
                 cloudVideoEngine === 'audio_last_scene'
                   ? 'bg-emerald-500/15 text-emerald-300'
-                  : (localHfToken || cloudStatus?.hfTokenConfigured || (cloudVideoEngine === 'custom_cloud_webhook' && videoWorkerUrl))
+                  : (cloudStatus?.hfTokenConfigured || (cloudVideoEngine === 'custom_cloud_webhook' && cloudStatus?.customWebhookConfigured))
                     ? 'bg-emerald-500/15 text-emerald-300'
                     : 'bg-amber-500/15 text-amber-300'
               }`}>
                 {cloudVideoEngine === 'audio_last_scene'
                   ? 'CLOUD INSTAN (AUDIO + LAST SCENE)'
-                  : (localHfToken || cloudStatus?.hfTokenConfigured)
+                  : cloudStatus?.hfTokenConfigured
                     ? 'HF ZEROGPU CLOUD READY'
-                    : (cloudVideoEngine === 'custom_cloud_webhook' && videoWorkerUrl)
+                    : (cloudVideoEngine === 'custom_cloud_webhook' && cloudStatus?.customWebhookConfigured)
                       ? 'CUSTOM CLOUD API READY'
                       : 'BUTUH HF_TOKEN GRATIS (FALLBACK AUDIO)'}
               </span>
@@ -945,46 +874,13 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                 </select>
               </div>
 
-              {(cloudVideoEngine === 'huggingface_longcat' || cloudVideoEngine === 'huggingface_echomimic') ? (
-                <div className="space-y-1">
-                  <label className="text-[11px] text-slate-400">
-                    HuggingFace Free Token ({cloudStatus?.hfTokenConfigured ? 'Sudah aktif di Vercel' : 'Gratis di huggingface.co/settings/tokens'}):
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="password"
-                      value={localHfToken}
-                      onChange={(e) => handleSaveHfToken(e.target.value)}
-                      placeholder={cloudStatus?.hfTokenConfigured ? 'Aktif dari Vercel HF_TOKEN (opsional override)' : 'hf_xxxxxxxxxxxxxxxxxxxxxxxxxxxx'}
-                      className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-200 font-mono"
-                    />
-                    {localHfToken && (
-                      <button
-                        type="button"
-                        onClick={() => handleSaveHfToken('')}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-[11px] text-rose-300 border border-slate-700"
-                      >
-                        Hapus
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ) : cloudVideoEngine === 'custom_cloud_webhook' ? (
-                <div className="space-y-1">
-                  <label className="text-[11px] text-slate-400">Cloud HTTPS Video API URL (khusus https://):</label>
-                  <input
-                    type="text"
-                    value={videoWorkerUrl}
-                    onChange={(e) => handleSaveWorkerUrl(e.target.value)}
-                    placeholder="https://your-cloud-space.hf.space/generate-reply"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-slate-200 font-mono"
-                  />
-                </div>
-              ) : (
-                <div className="flex items-center text-[11px] text-slate-400 pt-4">
-                  Langsung tahan Last Scene + suara Gemini Live tanpa jeda render (Rp0).
-                </div>
-              )}
+              <div className="flex items-center text-[11px] text-slate-400 pt-4">
+                {cloudVideoEngine === 'audio_last_scene'
+                  ? 'Langsung tahan Last Scene + suara Gemini Live tanpa jeda render (Rp0).'
+                  : cloudVideoEngine === 'custom_cloud_webhook'
+                    ? (cloudStatus?.customWebhookConfigured ? 'VIDEO_GEN_WEBHOOK_URL sudah diatur di server.' : 'VIDEO_GEN_WEBHOOK_URL belum diatur di server (Vercel Environment Variables).')
+                    : (cloudStatus?.hfTokenConfigured ? 'HF_TOKEN sudah diatur di server.' : 'HF_TOKEN belum diatur di server (Vercel Environment Variables).')}
+              </div>
             </div>
 
             <p className="text-[11px] text-slate-400">

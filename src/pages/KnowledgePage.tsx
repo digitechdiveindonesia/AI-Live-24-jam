@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { BookOpen, CheckCircle, Search, HelpCircle, ShieldAlert, Sparkles, Database } from 'lucide-react';
 import { Drawer } from '../components/Drawer';
+import { apiFetch } from '../utils/api';
 
 export const KnowledgePage: React.FC = () => {
   const [isTesterOpen, setIsTesterOpen] = useState(false);
@@ -20,7 +21,7 @@ export const KnowledgePage: React.FC = () => {
   });
 
   useEffect(() => {
-    fetch('/api/knowledge')
+    apiFetch('/api/knowledge')
       .then(res => res.json())
       .then(data => {
         if (data.success) {
@@ -41,7 +42,7 @@ export const KnowledgePage: React.FC = () => {
 
     setIsLoading(true);
     try {
-      const res = await fetch('/api/knowledge/retrieve', {
+      const res = await apiFetch('/api/knowledge/retrieve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: testQuery, sku: 'SKU-001' })
