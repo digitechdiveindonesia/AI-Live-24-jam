@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ShoppingBasket, Sparkles, Send, ShieldAlert } from 'lucide-react';
 import { apiFetch } from '../utils/api';
-import { HumanAvatar } from '../components/HumanAvatar';
+import { GlbAvatar } from '../components/GlbAvatar';
 import { NARA_HOST_PHOTO } from '../assets-nara-host';
 import { AvatarAction, avatarActionForPipeline, outfitForEtalase } from '../utils/avatarActions';
 
@@ -154,7 +154,7 @@ export const DemoStagePage: React.FC = () => {
               <span className="bg-black/50 text-white text-[11px] px-2 py-0.5 rounded">Host AI: Nara</span>
             </div>
             {mode === 'avatar3d' ? (
-              <HumanAvatar action={action} actionNonce={nonce} etalaseNo={pinned} speaking={speaking} />
+              <GlbAvatar action={action} actionNonce={nonce} etalaseNo={pinned} speaking={speaking} />
             ) : (
               <img src={NARA_HOST_PHOTO} alt="Host Nara foto realistis (pre-render)"
                 className={`absolute inset-0 w-full h-full object-cover transition-transform duration-1000 ${speaking ? 'scale-105' : 'scale-100'}`} />
@@ -188,7 +188,7 @@ export const DemoStagePage: React.FC = () => {
             {basketMsg && <p className="text-xs text-amber-300 mt-2">{basketMsg}</p>}
             <p className="text-[11px] text-slate-500 mt-2">
               {mode === 'avatar3d'
-                ? 'Avatar 3D real-time ringan: proporsi manusia + wajah berfitur + gerakan mengikuti komentar. Tidak photorealistic penuh — itu peran mode Foto Realistis.'
+                ? 'Avatar manusia 3D real-time (model GLB Sari, rig + morph wajah) bergerak mengikuti komentar. Try-on etalase saat ini tint warna outfit; ganti mesh pakaian per produk menyusul aset per SKU.'
                 : 'Foto realistis pre-render host Nara; try-on per etalase butuh foto per produk (antrean pre-render).'}
             </p>
           </div>

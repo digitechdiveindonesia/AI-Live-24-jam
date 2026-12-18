@@ -83,11 +83,18 @@ Katalog dari `/api/products` repo; bila kosong tampil 8 etalase contoh demo
 berlabel contoh.
 
 Dua mode host:
-- **Avatar 3D Bergerak (default):** render real-time ringan, proporsi
-  manusia, wajah berfitur (mata/alas/bibir/hidung), rambut, outfit mengikuti
-  etalase, gerakan idle napas/kedip, sapa, spin+glitter try-on, tunjuk
-  keranjang, angguk/geleng, mulut+gestur bicara — digerakkan hasil pipeline
-  komentar. Jujur: real-time browser tidak photorealistic penuh.
+- **Avatar 3D Bergerak (default):** model manusia GLB `public/avatar-sari.glb`
+  (dibuat Google Antigravity; rig humanoid 52 joints + morph wajah
+  jawOpen/mouthSmile/kedip/viseme, tekstur PBR ter-embed) dirender real-time
+  three.js di `src/components/GlbAvatar.tsx`. Gerakan prosedural dari rig+morph:
+  idle napas/kedip, sapa melambai, spin+glitter try-on, tunjuk keranjang,
+  angguk/geleng, mulut+gestur bicara — digerakkan hasil pipeline komentar.
+  Try-on etalase saat ini tint warna material `outfit_top`; ganti mesh
+  pakaian per produk butuh aset pakaian per SKU. Bila GLB/WebGL gagal dimuat,
+  fallback ke avatar canvas lama (`HumanAvatar`).
+  Cara ganti model: timpa `public/avatar-sari.glb` dengan GLB baru yang
+  nama tulang/morph-nya sama (hips/spine/chest/neck/head, left/right
+  Arm/ForeArm/Hand, morph jawOpen dkk, mesh `outfit_top`), tanpa ubah kode.
 - **Foto Realistis:** foto host Nara pre-render (data URI `src/assets-nara-host.ts`);
   try-on photorealistic per etalase butuh pre-render foto per produk.
 
