@@ -9,6 +9,7 @@ import { eventService } from '../EventService';
 import { commerceSyncWorker } from './CommerceSyncWorker';
 import { eventRepository } from '../../repositories';
 import { db } from '../../db';
+import { commentPipelineService, PipelineLogEntry } from '../CommentPipelineService';
 
 function timingSafeHexEqual(a: string, b: string): boolean {
   const digestA = crypto.createHash('sha256').update(a).digest();
@@ -119,7 +120,7 @@ export class PlatformWebhookService {
     payload: any,
     signature?: string,
     timestampHeader?: string
-  ): Promise<PlatformWebhookResult & { verificationStatus?: WebhookVerificationStatus }> {
+  ): Promise<PlatformWebhookResult & { verificationStatus?: WebhookVerificationStatus; pipeline?: PipelineLogEntry }> {
     const adapter = platformManager.getAdapter(platform);
     if (!adapter) {
       return {
@@ -188,17 +189,30 @@ export class PlatformWebhookService {
     }
 
     // 6. Process event based on normalized domain & Trigger Sync Reconciliation
+    let pipelineEntry: PipelineLogEntry | undefined;
     switch (eventType) {
       case 'LIVE_COMMENT':
       case 'comment.create':
       case 'chat.message': {
         const comment = payload.data || payload;
+        // P1: listener nyata — komentar webhook masuk pipeline filter 2 lapis,
+        // bukan hanya di-emit tanpa pendengar. Adapter masih mock sampai
+        // izin API TikTok/Shopee turun; verifikasi HMAC di atas tetap wajib.
+        pipelineEntry = commentPipelineService.ingestComment({
+          platform,
+          viewerId: comment.viewer_id || comment.user_id || comment.handle || comment.author || 'viewer',
+          viewerName: comment.author || comment.handle || 'Viewer',
+          text: comment.text || comment.message || comment.content || '',
+          sessionId: comment.session_id || payload.session_id,
+          source: 'webhook'
+        });
         eventService.emit('PLATFORM_COMMENT_RECEIVED', {
           platform,
           eventId,
           author: comment.author || 'Viewer',
           handle: comment.handle || '@viewer',
           text: comment.text || comment.message || '',
+          pipeline: pipelineEntry,
           timestamp: new Date().toISOString()
         });
         break;
@@ -251,7 +265,8 @@ export class PlatformWebhookService {
       eventId,
       eventType,
       deduplicated: false,
-      verificationStatus: verification.verificationStatus
+      verificationStatus: verification.verificationStatus,
+      ...(pipelineEntry ? { pipeline: pipelineEntry } : {})
     };
   }
 

@@ -1,7 +1,117 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { apiFetch } from '../utils/api';
 import { Send, Sparkles, Info, ShieldCheck, CheckCircle2 } from 'lucide-react';
 import { LiveChatMessage, ProductItem } from '../types';
 import { Drawer } from '../components/Drawer';
+
+
+interface PipelineEntry {
+  id: string; receivedAt: string; platform: string; source: string;
+  viewerName: string; text: string; verdict: string; rejectReason: string | null;
+  intent: string | null; etalaseNo: number | null; faqCacheHit: boolean;
+  answer: string | null; status: string;
+}
+
+/** P1: Panel pipeline komentar — log filter 2 lapis + statistik + form tes. */
+const CommentPipelinePanel: React.FC = () => {
+  const [log, setLog] = useState<PipelineEntry[]>([]);
+  const [stats, setStats] = useState<any>(null);
+  const [platform, setPlatform] = useState('TikTok');
+  const [viewerName, setViewerName] = useState('Ferry Tester');
+  const [text, setText] = useState('');
+  const [lastResult, setLastResult] = useState<string>('');
+
+  const refresh = async () => {
+    try {
+      const res = await apiFetch('/api/comments/pipeline-log?limit=30');
+      const data = await res.json();
+      if (data.success) { setLog(data.log || []); setStats(data.stats || null); }
+    } catch { /* panel non-kritis */ }
+  };
+
+  useEffect(() => {
+    refresh();
+    const t = setInterval(refresh, 5000);
+    return () => clearInterval(t);
+  }, []);
+
+  const sendTest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!text.trim()) return;
+    const res = await apiFetch('/api/comments/ingest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ platform, viewerName, text: text.trim() })
+    });
+    const data = await res.json();
+    if (data.success) {
+      const p = data.pipeline;
+      setLastResult(p.verdict === 'REJECTED'
+        ? `DITOLAK lapis 1: ${p.rejectReason}`
+        : `${p.intent}${p.etalaseNo ? ` etalase ${p.etalaseNo}` : ''} → ${p.status}${p.answer ? `: ${p.answer}` : ''}`);
+      setText('');
+      refresh();
+    }
+  };
+
+  return (
+    <div className="bg-[#111827] border border-[#1E293B] rounded-2xl p-5 space-y-4">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+          Pipeline Komentar (Filter 2 Lapis)
+        </h3>
+        <span className="text-[11px] text-amber-400 font-mono">
+          Adapter TikTok/Shopee masih mock — komentar asli menunggu izin API
+        </span>
+      </div>
+      {stats && (
+        <div className="flex flex-wrap gap-3 text-[11px] font-mono text-slate-300">
+          <span>Masuk: <b className="text-slate-100">{stats.total}</b></span>
+          <span>Lolos: <b className="text-emerald-400">{stats.accepted}</b></span>
+          <span>Ditolak: <b className="text-rose-400">{stats.rejected}</b></span>
+          <span>FAQ cache hit: <b className="text-cyan-400">{stats.faqCacheHits}</b></span>
+          <span>Antre host: <b className="text-amber-400">{stats.queuedForHost}</b></span>
+          {Object.entries(stats.byRejectReason || {}).map(([k, v]: any) => (
+            <span key={k}>{k}: {v}</span>
+          ))}
+          {Object.entries(stats.byIntent || {}).map(([k, v]: any) => (
+            <span key={k}>{k}: {v}</span>
+          ))}
+        </div>
+      )}
+      <form onSubmit={sendTest} className="flex flex-wrap gap-2">
+        <select value={platform} onChange={e => setPlatform(e.target.value)}
+          className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-2 text-xs text-slate-200">
+          <option>TikTok</option><option>Shopee</option>
+        </select>
+        <input value={viewerName} onChange={e => setViewerName(e.target.value)} placeholder="Nama viewer"
+          className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 w-36" />
+        <input value={text} onChange={e => setText(e.target.value)}
+          placeholder='Komentar tes, mis. "kak coba etalase 2" / "harga etalase 1 berapa" / spam link'
+          className="flex-1 min-w-[220px] bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500" />
+        <button type="submit" className="px-4 py-2 bg-cyan-500 hover:bg-cyan-600 text-slate-900 rounded-lg text-xs font-semibold">
+          Kirim Tes
+        </button>
+      </form>
+      {lastResult && <p className="text-xs text-cyan-300 font-mono">{lastResult}</p>}
+      <div className="max-h-64 overflow-y-auto space-y-1.5">
+        {log.length === 0 && <p className="text-xs text-slate-500">Belum ada komentar masuk pipeline. Kirim komentar tes di atas.</p>}
+        {log.map(entry => (
+          <div key={entry.id} className="text-[11px] font-mono bg-slate-900/60 border border-slate-800 rounded-lg px-3 py-2 text-slate-300">
+            <span className={entry.verdict === 'REJECTED' ? 'text-rose-400' : 'text-emerald-400'}>
+              {entry.verdict === 'REJECTED' ? `REJECTED/${entry.rejectReason}` : entry.intent}
+            </span>
+            {' '}[{entry.platform}/{entry.source}] {entry.viewerName}: “{entry.text}”
+            {entry.etalaseNo ? ` · etalase ${entry.etalaseNo}` : ''}
+            {entry.faqCacheHit ? ' · FAQ cache 0 token' : ''}
+            {' · '}{entry.status}
+            {entry.answer ? <div className="text-slate-400 mt-0.5">↳ {entry.answer}</div> : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
 
 interface LiveChatPageProps {
   messages: LiveChatMessage[];
@@ -28,7 +138,7 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
   };
 
   return (
-    <div className="p-8 max-w-[1440px] mx-auto h-[calc(100vh-3.5rem)] flex flex-col gap-6">
+    <div className="p-8 max-w-[1440px] mx-auto min-h-[calc(100vh-3.5rem)] flex flex-col gap-6">
       {/* 3 Clean Functional Areas Grid */}
       <div className="grid grid-cols-12 gap-6 flex-1 min-h-0">
         {/* 1. CUSTOMER CONVERSATION (Chat Stream) */}
@@ -150,6 +260,8 @@ export const LiveChatPage: React.FC<LiveChatPageProps> = ({
           </div>
         </div>
       </div>
+
+      <CommentPipelinePanel />
 
       {/* COLLAPSIBLE AI DETAILS DRAWER */}
       <Drawer
