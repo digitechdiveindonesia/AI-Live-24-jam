@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Server, AlertTriangle, CheckCircle2, ShieldAlert, Cpu, Play, Square, RefreshCw, Clock, Cloud, ShieldCheck, Power } from 'lucide-react';
 import { Drawer } from '../components/Drawer';
+import { apiFetch } from '../utils/api';
 
 interface SystemPageProps {
   onEmergencyStop: () => void;
@@ -17,35 +18,35 @@ export const SystemPage: React.FC<SystemPageProps> = ({ onEmergencyStop }) => {
   const [actionMessage, setActionMessage] = useState<string | null>(null);
 
   const fetchRuntimeData = () => {
-    fetch('/api/system/health')
+    apiFetch('/api/system/health')
       .then(res => res.json())
       .then(data => {
         if (data.success) setSystemHealth(data);
       })
       .catch(() => {});
 
-    fetch('/api/runtime/status')
+    apiFetch('/api/runtime/status')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.status) setRuntimeStatus(data.status);
       })
       .catch(() => {});
 
-    fetch('/api/runtime/health')
+    apiFetch('/api/runtime/health')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.health) setRuntimeHealth(data.health);
       })
       .catch(() => {});
 
-    fetch('/api/runtime/telemetry')
+    apiFetch('/api/runtime/telemetry')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.telemetry) setTelemetry(data.telemetry);
       })
       .catch(() => {});
 
-    fetch('/api/schedules')
+    apiFetch('/api/schedules')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.schedules) setSchedules(data.schedules);
@@ -62,7 +63,7 @@ export const SystemPage: React.FC<SystemPageProps> = ({ onEmergencyStop }) => {
   const handleStartRuntime = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch('/api/runtime/start', {
+      const res = await apiFetch('/api/runtime/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isManual: true })
@@ -80,7 +81,7 @@ export const SystemPage: React.FC<SystemPageProps> = ({ onEmergencyStop }) => {
   const handleStopRuntime = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch('/api/runtime/stop', {
+      const res = await apiFetch('/api/runtime/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'OPERATOR_STOP' })
@@ -98,7 +99,7 @@ export const SystemPage: React.FC<SystemPageProps> = ({ onEmergencyStop }) => {
   const handleRestartRuntime = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch('/api/runtime/restart', {
+      const res = await apiFetch('/api/runtime/restart', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'OPERATOR_RESTART' })
@@ -116,7 +117,7 @@ export const SystemPage: React.FC<SystemPageProps> = ({ onEmergencyStop }) => {
   const handleToggleSchedule = async (id: string, currentEnabled: boolean) => {
     const endpoint = currentEnabled ? `/api/schedules/${id}/disable` : `/api/schedules/${id}/enable`;
     try {
-      const res = await fetch(endpoint, { method: 'POST' });
+      const res = await apiFetch(endpoint, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         fetchRuntimeData();

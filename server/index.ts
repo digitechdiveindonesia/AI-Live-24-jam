@@ -4,6 +4,7 @@ if (process.env.NODE_ENV !== 'test') {
 }
 import express, { Request, Response } from 'express';
 import cors from 'cors';
+import { corsOrigin, isInsecureDevAllowed, rateLimit, requireAdminAuth, securityHeaders, timingSafeStringEqual } from './security';
 import { db } from './db';
 import { responseService } from './services/ResponseService';
 import { hostStateMachineService } from './services/HostStateMachineService';
@@ -26,8 +27,12 @@ import { commerceDataService } from './services/CommerceDataService';
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(cors());
-app.use(express.json());
+app.set('trust proxy', 1);
+app.use(securityHeaders);
+app.use(cors({ origin: corsOrigin }));
+app.use(express.json({ limit: '10mb' }));
+app.use(rateLimit);
+app.use(requireAdminAuth);
 
 // 0. Database Status & Connectivity Diagnostic (Never leaks secrets)
 app.get('/api/db/status', async (req: Request, res: Response) => {
@@ -37,16 +42,7 @@ app.get('/api/db/status', async (req: Request, res: Response) => {
 
 // 1. Health check & System Topology
 app.get('/api/health', (req: Request, res: Response) => {
-  res.json({
-    status: 'ONLINE',
-    version: '2.4.0',
-    timestamp: new Date().toISOString(),
-    session: db.session,
-    aiHost: {
-      state: hostStateMachineService.getState(),
-      isOnline: db.session.is_ai_host_on
-    }
-  });
+  res.json({ status: 'ONLINE', version: '2.4.0', timestamp: new Date().toISOString() });
 });
 
 import { conversationOrchestrator } from './services/ConversationOrchestrator';
@@ -61,7 +57,6 @@ app.post('/api/chat', async (req: Request, res: Response) => {
     if (!message) {
       return res.status(400).json({ error: 'message is required' });
     }
-    const headerKey = typeof req.headers['x-gemini-api-key'] === 'string' ? req.headers['x-gemini-api-key'].trim() : undefined;
 
     const result = await conversationOrchestrator.handleCustomerMessage(
       db.session.id,
@@ -73,7 +68,6 @@ app.post('/api/chat', async (req: Request, res: Response) => {
         platform: platform || 'TikTok',
         sku: sku || db.session.current_sku,
         skipTtsDelay: skipTtsDelay ?? true,
-        apiKeyOverride: headerKey
       }
     );
 
@@ -504,9 +498,8 @@ app.get('/api/avatar/cloud-status', (_req: Request, res: Response) => {
 
 app.post('/api/avatar/generate-reply', async (req: Request, res: Response) => {
   try {
-    const { lastFrameDataUrl, replyText, sku, engine, workerUrl } = req.body || {};
-    const headerHfToken = typeof req.headers['x-hf-token'] === 'string' ? req.headers['x-hf-token'].trim() : '';
-    const hfToken = headerHfToken || process.env.HF_TOKEN?.trim() || '';
+    const { lastFrameDataUrl, replyText, sku, engine } = req.body || {};
+    const hfToken = process.env.HF_TOKEN?.trim() || '';
     const selectedEngine = typeof engine === 'string' && engine.trim()
       ? engine.trim()
       : (hfToken ? 'huggingface_longcat' : (process.env.VIDEO_GEN_WEBHOOK_URL?.trim() ? 'custom_cloud_webhook' : 'audio_last_scene'));
@@ -622,9 +615,7 @@ app.post('/api/avatar/generate-reply', async (req: Request, res: Response) => {
     }
 
     // 2. Custom Cloud HTTPS Webhook (Full Cloud Only — strictly https://)
-    const targetWorker = (typeof workerUrl === 'string' && workerUrl.trim())
-      ? workerUrl.trim()
-      : (process.env.VIDEO_GEN_WEBHOOK_URL?.trim() || '');
+    const targetWorker = process.env.VIDEO_GEN_WEBHOOK_URL?.trim() || '';
 
     if (!targetWorker) {
       return res.json({
@@ -709,8 +700,7 @@ app.post('/api/avatar/generate-reply', async (req: Request, res: Response) => {
 app.post('/api/avatar/generate-reply/poll', async (req: Request, res: Response) => {
   try {
     const { spaceBase, endpointName, eventId } = req.body || {};
-    const headerHfToken = typeof req.headers['x-hf-token'] === 'string' ? req.headers['x-hf-token'].trim() : '';
-    const hfToken = headerHfToken || process.env.HF_TOKEN?.trim() || '';
+    const hfToken = process.env.HF_TOKEN?.trim() || '';
 
     const allowedSpaces = Object.values(CLOUD_GPU_SPACES).map(s => s.spaceBase);
     if (!allowedSpaces.includes(spaceBase) || !endpointName || !eventId) {
@@ -1644,16 +1634,16 @@ app.post('/api/scheduler/trigger', async (req: Request, res: Response) => {
   const headerToken = req.headers['x-scheduler-token'] || (req.headers['authorization']?.startsWith('Bearer ') ? req.headers['authorization'].substring(7) : null);
   const timestampHeader = req.headers['x-scheduler-timestamp'] as string | undefined;
 
-  // Enforce scheduler token requirement in production
-  if (process.env.NODE_ENV === 'production' && !schedulerSecret) {
-    return res.status(500).json({
+  // Fail-closed: scheduler secret wajib, kecuali dev lokal eksplisit.
+  if (!schedulerSecret && !isInsecureDevAllowed()) {
+    return res.status(503).json({
       success: false,
-      error: 'CONFIGURATION_ERROR: SCHEDULER_SECRET_TOKEN is REQUIRED in production (minimum 32 characters).'
+      error: 'CONFIGURATION_ERROR: SCHEDULER_SECRET_TOKEN belum diset di server.'
     });
   }
 
-  // Verify secret authorization
-  if (schedulerSecret && (!headerToken || headerToken !== schedulerSecret)) {
+  // Verify secret authorization (timing-safe)
+  if (schedulerSecret && (!headerToken || !timingSafeStringEqual(String(headerToken), schedulerSecret))) {
     return res.status(401).json({ success: false, error: 'UNAUTHORIZED_SCHEDULER_REQUEST: Invalid or missing scheduler token' });
   }
 
@@ -1759,11 +1749,9 @@ app.post('/api/qa-picker/enqueue', (req: Request, res: Response) => {
 app.post('/api/qa-picker/pick', async (req: Request, res: Response) => {
   try {
     const { sku, force } = req.body || {};
-    const headerKey = typeof req.headers['x-gemini-api-key'] === 'string' ? req.headers['x-gemini-api-key'].trim() : undefined;
     const result = await smartQaPickerService.pickBestAndAnswer({
       sku,
       force: Boolean(force),
-      apiKeyOverride: headerKey
     });
     res.json({
       success: true,

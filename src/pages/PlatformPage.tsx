@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Share2, CheckCircle2, Info, ShieldCheck, AlertCircle, RefreshCw, AlertTriangle, ArrowRight, Check, Key, Power, ExternalLink } from 'lucide-react';
 import { Drawer } from '../components/Drawer';
+import { apiFetch } from '../utils/api';
 
 interface CapabilityInfo {
   capability: string;
@@ -59,7 +60,7 @@ export const PlatformPage: React.FC = () => {
   });
 
   const loadCustomPlatforms = () => {
-    fetch('/api/platforms/custom')
+    apiFetch('/api/platforms/custom')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.platforms) setCustomPlatforms(data.platforms);
@@ -69,7 +70,7 @@ export const PlatformPage: React.FC = () => {
 
   const handleSaveCustomPlatform = async (id: string) => {
     try {
-      const res = await fetch(`/api/platforms/custom/${id}/connect`, {
+      const res = await apiFetch(`/api/platforms/custom/${id}/connect`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(customForm)
@@ -88,7 +89,7 @@ export const PlatformPage: React.FC = () => {
 
   const handleDisconnectCustomPlatform = async (id: string) => {
     try {
-      const res = await fetch(`/api/platforms/custom/${id}/disconnect`, { method: 'POST' });
+      const res = await apiFetch(`/api/platforms/custom/${id}/disconnect`, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setActionMessage(`${data.platform.name} disconnected.`);
@@ -100,14 +101,14 @@ export const PlatformPage: React.FC = () => {
   };
 
   const loadPlatformData = () => {
-    fetch('/api/platform/capabilities')
+    apiFetch('/api/platform/capabilities')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.capabilities) setCapabilities(data.capabilities);
       })
       .catch(() => {});
 
-    fetch('/api/platforms/connections')
+    apiFetch('/api/platforms/connections')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.connections) {
@@ -120,7 +121,7 @@ export const PlatformPage: React.FC = () => {
       })
       .catch(() => {});
 
-    fetch('/api/platform/configs')
+    apiFetch('/api/platform/configs')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.configs) setConfigs(data.configs);
@@ -133,7 +134,7 @@ export const PlatformPage: React.FC = () => {
   };
 
   const loadConflicts = () => {
-    fetch('/api/sync/conflicts')
+    apiFetch('/api/sync/conflicts')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.conflicts) setConflicts(data.conflicts);
@@ -142,7 +143,7 @@ export const PlatformPage: React.FC = () => {
   };
 
   const loadSyncRuns = () => {
-    fetch('/api/sync/runs')
+    apiFetch('/api/sync/runs')
       .then(res => res.json())
       .then(data => {
         if (data.success && data.runs) setSyncRuns(data.runs);
@@ -157,7 +158,7 @@ export const PlatformPage: React.FC = () => {
   const handleConnect = async (platformId: string) => {
     const route = platformId === 'tiktok' ? '/api/platforms/tiktok-shop/connect' : '/api/platforms/shopee/connect';
     try {
-      const res = await fetch(route);
+      const res = await apiFetch(route);
       const data = await res.json();
       if (data.success && data.url) {
         setAuthLink({ platform: platformId.toUpperCase(), url: data.url });
@@ -177,7 +178,7 @@ export const PlatformPage: React.FC = () => {
 
   const handleDisconnect = async (platformId: string) => {
     try {
-      const res = await fetch(`/api/platforms/${platformId.toUpperCase()}/disconnect`, { method: 'POST' });
+      const res = await apiFetch(`/api/platforms/${platformId.toUpperCase()}/disconnect`, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setActionMessage(`Platform ${platformId.toUpperCase()} disconnected. Tokens revoked.`);
@@ -190,7 +191,7 @@ export const PlatformPage: React.FC = () => {
 
   const handleRefreshToken = async (platformId: string) => {
     try {
-      const res = await fetch(`/api/platforms/${platformId.toUpperCase()}/refresh`, { method: 'POST' });
+      const res = await apiFetch(`/api/platforms/${platformId.toUpperCase()}/refresh`, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setActionMessage(`Token refreshed successfully for ${platformId.toUpperCase()}`);
@@ -209,7 +210,7 @@ export const PlatformPage: React.FC = () => {
     setSyncStatus('Running two-phase commerce sync...');
     try {
       const p = platformId.toUpperCase();
-      const res = await fetch(`/api/sync/run/${p}`, {
+      const res = await apiFetch(`/api/sync/run/${p}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode: 'MANUAL' })
@@ -235,7 +236,7 @@ export const PlatformPage: React.FC = () => {
       if (action === 'manual') {
         body.value = manualVal;
       }
-      const res = await fetch(`/api/sync/conflicts/${conflictId}/resolve-${action}`, {
+      const res = await apiFetch(`/api/sync/conflicts/${conflictId}/resolve-${action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
@@ -254,7 +255,7 @@ export const PlatformPage: React.FC = () => {
     setVerifyReport(null);
     try {
       const p = platformId.toUpperCase();
-      const res = await fetch(`/api/platforms/${p}/verify`, { method: 'POST' });
+      const res = await apiFetch(`/api/platforms/${p}/verify`, { method: 'POST' });
       const data = await res.json();
       if (data.success && data.report) {
         setVerifyReport(data.report);

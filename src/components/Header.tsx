@@ -1,5 +1,5 @@
 import React from 'react';
-import { Radio, Mic, Pause, Play, AlertOctagon, Clock, Menu } from 'lucide-react';
+import { Radio, Mic, Pause, Play, AlertOctagon, Clock, Menu, LogOut } from 'lucide-react';
 
 interface HeaderProps {
   isLive: boolean;
@@ -15,6 +15,7 @@ interface HeaderProps {
   onTogglePause: () => void;
   onToggleMic: () => void;
   onEmergencyStop: () => void;
+  onLogout?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -30,7 +31,8 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleAi,
   onTogglePause,
   onToggleMic,
-  onEmergencyStop
+  onEmergencyStop,
+  onLogout
 }) => {
   return (
     <header className="h-14 px-3 sm:px-6 bg-[#0F172A]/90 backdrop-blur border-b border-[#1E293B] flex items-center justify-between gap-2 z-10 shrink-0">
@@ -125,6 +127,16 @@ export const Header: React.FC<HeaderProps> = ({
           >
             {isPaused ? <Play className="w-4 h-4 text-emerald-400" /> : <Pause className="w-4 h-4 text-slate-300" />}
           </button>
+
+          {onLogout && (
+            <button
+              onClick={onLogout}
+              title="Logout"
+              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          )}
 
           <button
             onClick={onEmergencyStop}

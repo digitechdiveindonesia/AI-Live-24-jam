@@ -10,6 +10,12 @@ import { commerceSyncWorker } from './CommerceSyncWorker';
 import { eventRepository } from '../../repositories';
 import { db } from '../../db';
 
+function timingSafeHexEqual(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(a).digest();
+  const digestB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
 export interface WebhookEventRecord {
   eventId: string;
   platform: PlatformType;
@@ -91,8 +97,12 @@ export class PlatformWebhookService {
     const payloadString = typeof payload === 'string' ? payload : JSON.stringify(payload);
     const computedHmac = crypto.createHmac('sha256', secret).update(payloadString).digest('hex');
 
-    // Constant time comparison to prevent timing attacks
-    if (signature !== computedHmac && signature !== `mock_valid_${platform.toLowerCase()}`) {
+    // Constant time comparison to prevent timing attacks.
+    // Signature mock HANYA untuk test/dev eksplisit, tidak pernah di production.
+    const mockAllowed = !isProd && (process.env.NODE_ENV === 'test' || process.env.ALLOW_INSECURE_DEV === 'true');
+    const signatureOk = timingSafeHexEqual(signature, computedHmac)
+      || (mockAllowed && signature === `mock_valid_${platform.toLowerCase()}`);
+    if (!signatureOk) {
       db.logAudit('WEBHOOK_REJECTED', 'SECURITY', `Webhook signature mismatch for ${platform}`);
       return { valid: false, reason: 'SIGNATURE_MISMATCH', verificationStatus: 'INVALID' };
     }

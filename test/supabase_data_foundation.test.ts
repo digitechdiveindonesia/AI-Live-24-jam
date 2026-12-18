@@ -221,6 +221,8 @@ test('8. GuardrailService - Overpromising Medical Claim Interception', () => {
 });
 
 test('9. REST API Validation and Error Handling', async () => {
+  process.env.ADMIN_API_TOKEN = 'test-admin-token-panjang-1234567890';
+  const authHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.ADMIN_API_TOKEN}` };
   // Ephemeral test HTTP server
   const server = app.listen(0);
   const port = (server.address() as any).port;
@@ -228,7 +230,7 @@ test('9. REST API Validation and Error Handling', async () => {
   try {
     const invalidProductRes = await fetch(`http://localhost:${port}/api/products`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ name: 'Incomplete' }) // Missing sku and base_price
     });
 
@@ -240,7 +242,7 @@ test('9. REST API Validation and Error Handling', async () => {
     // Valid product creation
     const validProductRes = await fetch(`http://localhost:${port}/api/products`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         name: 'Moisture Mist',
         sku: 'SKU-MIST-01',

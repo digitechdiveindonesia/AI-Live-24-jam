@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Bot, Volume2, Repeat, Zap, ChevronDown, ChevronUp, Play, Square, SkipForward, RefreshCw } from 'lucide-react';
 import { BroadcastSession } from '../types';
+import { apiFetch } from '../utils/api';
 
 interface AiHostPageProps {
   session: BroadcastSession;
@@ -16,7 +17,7 @@ export const AiHostPage: React.FC<AiHostPageProps> = ({ session, onToggleAi }) =
   const [isBusy, setIsBusy] = useState(false);
 
   const fetchLoopStatus = () => {
-    fetch('/api/selling-loop/status')
+    apiFetch('/api/selling-loop/status')
       .then(res => res.json())
       .then(data => {
         if (data.success) setLoopStatus(data);
@@ -33,7 +34,7 @@ export const AiHostPage: React.FC<AiHostPageProps> = ({ session, onToggleAi }) =
   const handleLoopAction = async (endpoint: string, body?: Record<string, any>) => {
     setIsBusy(true);
     try {
-      const res = await fetch(endpoint, {
+      const res = await apiFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: body ? JSON.stringify(body) : undefined

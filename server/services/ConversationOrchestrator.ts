@@ -19,7 +19,6 @@ export interface CustomerMessageInput {
   platform?: string;
   sku?: string;
   skipTtsDelay?: boolean; // For fast automated tests
-  apiKeyOverride?: string;
 }
 
 export interface OrchestrationResult {
@@ -129,8 +128,7 @@ export class ConversationOrchestrator {
         shipping: 'Pengiriman setiap hari, ready COD ke seluruh Indonesia'
       },
       rulesList,
-      contextSummary,
-      message.apiKeyOverride
+      contextSummary
     );
 
     // Stage 8: Run Guardrails
