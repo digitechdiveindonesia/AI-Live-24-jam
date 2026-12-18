@@ -2888,6 +2888,327 @@ var CommerceDataService = class {
 };
 var commerceDataService = new CommerceDataService();
 
+// server/services/CommentPipelineService.ts
+init_db();
+var MAX_TEXT_LENGTH = 500;
+var DEDUP_WINDOW_MS = 1e4;
+var FLOOD_WINDOW_MS = 1e4;
+var FLOOD_MAX_PER_WINDOW = 5;
+var LOG_RING_SIZE = 200;
+var BASE_PROFANITY = [
+  "anjing",
+  "bangsat",
+  "bajingan",
+  "kontol",
+  "memek",
+  "ngentot",
+  "jancok",
+  "asu",
+  "tolol",
+  "goblok",
+  "idiot",
+  "kampret",
+  "keparat",
+  "sialan",
+  "fuck",
+  "fucking",
+  "shit",
+  "bitch",
+  "asshole",
+  "bastard",
+  "dickhead"
+];
+var GREETING_ONLY = /* @__PURE__ */ new Set([
+  "halo",
+  "hallo",
+  "hai",
+  "hi",
+  "hello",
+  "hey",
+  "p",
+  "pp",
+  "ppp",
+  "tes",
+  "test",
+  "cek",
+  "hadir",
+  "up",
+  "first",
+  "permisi",
+  "kak",
+  "min",
+  "admin",
+  "halo kak",
+  "hai kak",
+  "halo min",
+  "pagi",
+  "siang",
+  "malam",
+  "sore"
+]);
+var TRYON_KEYWORDS = [
+  "coba",
+  "cobain",
+  "pakai",
+  "pake",
+  "lihatkan",
+  "liatin",
+  "tunjukin",
+  "tunjukkan",
+  "tampilkan",
+  "spill",
+  "review etalase",
+  "try on",
+  "tryon",
+  "fitting",
+  "dipakai",
+  "dijajal",
+  "jajal"
+];
+var GENERAL_QA_KEYWORDS = [
+  "harga",
+  "berapa",
+  "stok",
+  "stock",
+  "ready",
+  "ukuran",
+  "size",
+  "warna",
+  "color",
+  "ongkir",
+  "promo",
+  "diskon",
+  "voucher",
+  "cod",
+  "kirim",
+  "pengiriman",
+  "garansi",
+  "bpom",
+  "halal",
+  "aman",
+  "cocok",
+  "cara pakai",
+  "kandungan",
+  "expired",
+  "exp",
+  "varian",
+  "variant",
+  "beli",
+  "checkout",
+  "keranjang",
+  "order",
+  "flash sale",
+  "gratis ongkir"
+];
+function normalize(text) {
+  return text.toLowerCase().replace(/\s+/g, " ").trim();
+}
+function formatRupiah(value) {
+  return "Rp" + value.toLocaleString("id-ID");
+}
+var CommentPipelineService = class _CommentPipelineService {
+  static instance;
+  log = [];
+  dedupSeen = /* @__PURE__ */ new Map();
+  viewerHits = /* @__PURE__ */ new Map();
+  faqCache = /* @__PURE__ */ new Map();
+  stats = this.freshStats();
+  seq = 0;
+  constructor() {
+  }
+  static getInstance() {
+    if (!_CommentPipelineService.instance) {
+      _CommentPipelineService.instance = new _CommentPipelineService();
+    }
+    return _CommentPipelineService.instance;
+  }
+  freshStats() {
+    return {
+      total: 0,
+      accepted: 0,
+      rejected: 0,
+      faqCacheHits: 0,
+      queuedForHost: 0,
+      byRejectReason: {},
+      byIntent: {}
+    };
+  }
+  /** Untuk test: kosongkan log/statistik/dedup/flood/FAQ cache. */
+  resetForTest() {
+    this.log = [];
+    this.dedupSeen.clear();
+    this.viewerHits.clear();
+    this.faqCache.clear();
+    this.stats = this.freshStats();
+  }
+  profanityList() {
+    const extra = (process.env.COMMENT_PROFANITY_EXTRA || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+    return [...BASE_PROFANITY, ...extra];
+  }
+  /** Lapis 1 — kembalikan alasan penolakan, atau null bila lolos. */
+  layer1Reject(normalized, rawText, viewerKey, now) {
+    if (!normalized) return "EMPTY";
+    if (rawText.length > MAX_TEXT_LENGTH) return "TOO_LONG";
+    if (/(https?:\/\/|www\.)\S+/i.test(rawText) || /\b[a-z0-9-]+\.(com|net|org|id|co|io|me|ly|link|shop|store|xyz|top|click)\b(\/\S*)?/i.test(normalized) || /\b(bit\.ly|tinyurl|wa\.me|t\.me|linktr\.ee)\b/i.test(normalized)) {
+      return "LINK";
+    }
+    const digitsOnly = rawText.replace(/[^\d+]/g, "");
+    if (/(?:\+?62|0)8\d{7,12}/.test(digitsOnly) || /\bwa\b\s*[:.]?\s*\+?\d/i.test(normalized) || /whatsapp/i.test(normalized)) {
+      return "PHONE_OR_WA";
+    }
+    if (/(transfer|tf)\s+(ke|aja|langsung|pribadi)/i.test(normalized) || /(di luar|luar)\s+(aplikasi|platform|tiktok|shopee)/i.test(normalized) || /(chat|dm|hubungi|kontak)\s+(saya|aku|admin|penjual)?\s*(di|ke|aja|langsung)/i.test(normalized) || /(jangan|gausah|gak usah|tidak usah)\s+(checkout|co|beli)\s+(di|lewat)\s+(sini|aplikasi|tiktok|shopee)/i.test(normalized)) {
+      return "OFF_PLATFORM_TRANSACTION";
+    }
+    for (const word of this.profanityList()) {
+      if (new RegExp(`\\b${word}\\b`, "i").test(normalized)) return "PROFANITY";
+    }
+    if (!/[a-z0-9]/i.test(normalized)) return "EMOJI_ONLY";
+    const stripped = normalized.replace(/[!?.…,]+$/g, "").trim();
+    if (GREETING_ONLY.has(stripped)) return "EMPTY_GREETING";
+    const dedupKey = `${viewerKey}::${normalized}`;
+    const lastSeen = this.dedupSeen.get(dedupKey);
+    if (lastSeen && now - lastSeen < DEDUP_WINDOW_MS) return "DUPLICATE";
+    this.dedupSeen.set(dedupKey, now);
+    const hits = (this.viewerHits.get(viewerKey) || []).filter((t) => now - t < FLOOD_WINDOW_MS);
+    hits.push(now);
+    this.viewerHits.set(viewerKey, hits);
+    if (hits.length > FLOOD_MAX_PER_WINDOW) return "FLOODING";
+    return null;
+  }
+  /** Lapis 2 — intent rule-based + ekstrak nomor etalase. */
+  classify(normalized) {
+    const etalaseMatch = normalized.match(/(?:etalase|etalse|etalas|no\.?|nomor|#)\s*(\d{1,3})\b/);
+    const etalaseNo = etalaseMatch ? parseInt(etalaseMatch[1], 10) : null;
+    const hasTryon = TRYON_KEYWORDS.some((k) => normalized.includes(k));
+    if (hasTryon && (etalaseNo !== null || /coba|pakai|pake|lihatkan|liatin|tunjuk|tampil|spill|fitting|try/.test(normalized))) {
+      return { intent: "TRYON_VISUAL_REQUEST", etalaseNo };
+    }
+    if (etalaseNo !== null && !GENERAL_QA_KEYWORDS.some((k) => normalized.includes(k))) {
+      return { intent: "TRYON_VISUAL_REQUEST", etalaseNo };
+    }
+    if (GENERAL_QA_KEYWORDS.some((k) => normalized.includes(k)) || normalized.includes("?")) {
+      return { intent: "GENERAL_QA", etalaseNo };
+    }
+    return { intent: "NOISE", etalaseNo };
+  }
+  resolveProduct(etalaseNo, normalized) {
+    const products = db.getAllProducts();
+    if (etalaseNo !== null) {
+      return products[etalaseNo - 1] || null;
+    }
+    const byName = products.find((p) => normalized.includes(p.sku.toLowerCase()) || p.name.toLowerCase().split(/[\s–-]+/).filter((w) => w.length > 3).some((w) => normalized.includes(w) && ["serum", "cream", "micellar", "sunscreen"].includes(w)));
+    if (byName) return byName;
+    return db.getProductBySku(db.session.current_sku) || null;
+  }
+  /** FAQ cache 0-token dari katalog. Null = tidak bisa dijawab, antre host. */
+  faqAnswer(normalized, etalaseNo) {
+    let faqIntent = null;
+    if (/harga|berapa|promo|diskon/.test(normalized)) faqIntent = "PRICE";
+    else if (/stok|stock|ready|habis/.test(normalized)) faqIntent = "STOCK";
+    else if (/ukuran|size|ml|gram|isi/.test(normalized)) faqIntent = "SIZE";
+    else if (/warna|color|shade|varian|variant/.test(normalized)) faqIntent = "COLOR";
+    if (!faqIntent) return null;
+    const product = this.resolveProduct(etalaseNo, normalized);
+    if (!product) return null;
+    const cacheKey = `${product.sku}::${faqIntent}`;
+    const cached = this.faqCache.get(cacheKey);
+    if (cached) return { answer: cached, faqIntent, sku: product.sku };
+    let answer = null;
+    if (faqIntent === "PRICE") {
+      const price = product.sale_price ?? product.base_price;
+      answer = product.sale_price && product.sale_price < product.base_price ? `Kak, ${product.name} lagi promo ${formatRupiah(price)} dari harga normal ${formatRupiah(product.base_price)}. Langsung checkout di keranjang kuning ya kak!` : `Kak, harga ${product.name} ${formatRupiah(price)}. Langsung checkout di keranjang kuning ya kak!`;
+    } else if (faqIntent === "STOCK") {
+      const inv = db.getInventory(product.sku);
+      if (inv) {
+        answer = inv.available_stock > 0 ? `Stok ${product.name} masih ready ${inv.available_stock} pcs kak, buruan checkout sebelum kehabisan!` : `Maaf kak, stok ${product.name} lagi habis. Pantau terus live-nya ya, nanti di-restock.`;
+      }
+    } else if (faqIntent === "SIZE" || faqIntent === "COLOR") {
+      const variants = db.getVariantsForProduct(product.id);
+      if (variants.length > 0) {
+        const names = variants.map((v) => v.variant_name).join(", ");
+        answer = faqIntent === "SIZE" ? `Pilihan ukuran/varian ${product.name}: ${names}. Tinggal pilih di keranjang kuning ya kak!` : `Pilihan warna/varian ${product.name}: ${names}. Tinggal pilih di keranjang kuning ya kak!`;
+      }
+    }
+    if (!answer) return null;
+    this.faqCache.set(cacheKey, answer);
+    return { answer, faqIntent, sku: product.sku };
+  }
+  /** Satu pintu masuk semua ingress komentar. */
+  ingestComment(input) {
+    const now = Date.now();
+    const rawText = String(input.text ?? "");
+    const normalized = normalize(rawText);
+    const viewerId = input.viewerId || input.viewerName || "viewer";
+    const viewerKey = `${String(input.platform || "unknown").toLowerCase()}::${viewerId.toLowerCase()}`;
+    const entry = {
+      id: `cmt-${++this.seq}`,
+      receivedAt: new Date(now).toISOString(),
+      platform: String(input.platform || "unknown"),
+      source: input.source || "unknown",
+      viewerId,
+      viewerName: input.viewerName || viewerId,
+      sessionId: input.sessionId,
+      text: rawText.slice(0, MAX_TEXT_LENGTH),
+      verdict: "ACCEPTED",
+      rejectReason: null,
+      intent: null,
+      etalaseNo: null,
+      faqCacheHit: false,
+      faqIntent: null,
+      productSku: null,
+      answer: null,
+      status: "QUEUED_FOR_HOST"
+    };
+    this.stats.total++;
+    const rejectReason = this.layer1Reject(normalized, rawText, viewerKey, now);
+    if (rejectReason) {
+      entry.verdict = "REJECTED";
+      entry.rejectReason = rejectReason;
+      entry.status = "REJECTED";
+      this.stats.rejected++;
+      this.stats.byRejectReason[rejectReason] = (this.stats.byRejectReason[rejectReason] || 0) + 1;
+    } else {
+      this.stats.accepted++;
+      const { intent, etalaseNo } = this.classify(normalized);
+      entry.intent = intent;
+      entry.etalaseNo = etalaseNo;
+      this.stats.byIntent[intent] = (this.stats.byIntent[intent] || 0) + 1;
+      if (intent === "TRYON_VISUAL_REQUEST") {
+        const product = this.resolveProduct(etalaseNo, normalized);
+        entry.productSku = product?.sku ?? null;
+        entry.status = "QUEUED_TRYON";
+        entry.answer = product ? `Siap kak, etalase ${etalaseNo ?? ""} ${product.name} aku tampilkan ya!`.replace(/\s+/g, " ") : null;
+        if (!product) this.stats.queuedForHost++;
+      } else if (intent === "GENERAL_QA") {
+        const faq = this.faqAnswer(normalized, etalaseNo);
+        if (faq) {
+          entry.faqCacheHit = true;
+          entry.faqIntent = faq.faqIntent;
+          entry.productSku = faq.sku;
+          entry.answer = faq.answer;
+          entry.status = "FAQ_ANSWERED";
+          this.stats.faqCacheHits++;
+        } else {
+          entry.status = "QUEUED_FOR_HOST";
+          this.stats.queuedForHost++;
+        }
+      } else {
+        entry.status = "IGNORED_NOISE";
+      }
+    }
+    this.log.unshift(entry);
+    if (this.log.length > LOG_RING_SIZE) this.log.length = LOG_RING_SIZE;
+    return entry;
+  }
+  getLog(limit = 50) {
+    return this.log.slice(0, Math.max(1, Math.min(limit, LOG_RING_SIZE)));
+  }
+  getStats() {
+    return JSON.parse(JSON.stringify(this.stats));
+  }
+};
+var commentPipelineService = CommentPipelineService.getInstance();
+
 // server/services/ConversationOrchestrator.ts
 init_db();
 
@@ -9962,17 +10283,27 @@ var PlatformWebhookService = class _PlatformWebhookService {
     if (!adapterResult.handled) {
       return { ...adapterResult, verificationStatus: verification.verificationStatus };
     }
+    let pipelineEntry;
     switch (eventType) {
       case "LIVE_COMMENT":
       case "comment.create":
       case "chat.message": {
         const comment = payload.data || payload;
+        pipelineEntry = commentPipelineService.ingestComment({
+          platform,
+          viewerId: comment.viewer_id || comment.user_id || comment.handle || comment.author || "viewer",
+          viewerName: comment.author || comment.handle || "Viewer",
+          text: comment.text || comment.message || comment.content || "",
+          sessionId: comment.session_id || payload.session_id,
+          source: "webhook"
+        });
         eventService.emit("PLATFORM_COMMENT_RECEIVED", {
           platform,
           eventId,
           author: comment.author || "Viewer",
           handle: comment.handle || "@viewer",
           text: comment.text || comment.message || "",
+          pipeline: pipelineEntry,
           timestamp: (/* @__PURE__ */ new Date()).toISOString()
         });
         break;
@@ -10020,7 +10351,8 @@ var PlatformWebhookService = class _PlatformWebhookService {
       eventId,
       eventType,
       deduplicated: false,
-      verificationStatus: verification.verificationStatus
+      verificationStatus: verification.verificationStatus,
+      ...pipelineEntry ? { pipeline: pipelineEntry } : {}
     };
   }
   recordEventId(eventId) {
@@ -11748,6 +12080,26 @@ app.post("/api/chat", async (req, res) => {
     if (!message) {
       return res.status(400).json({ error: "message is required" });
     }
+    const pipeline = commentPipelineService.ingestComment({
+      platform: platform || "TikTok",
+      viewerId: customerId || handle || author || "viewer",
+      viewerName: author || handle || "Viewer",
+      text: message,
+      sessionId: db.session.id,
+      source: "chat"
+    });
+    if (pipeline.verdict === "REJECTED") {
+      return res.json({ success: true, filtered: true, pipeline, data: null });
+    }
+    if (pipeline.status === "FAQ_ANSWERED") {
+      return res.json({
+        success: true,
+        filtered: false,
+        pipeline,
+        data: { reply: pipeline.answer, source: "FAQ_CACHE" },
+        aiSource: "FAQ_CACHE_0_TOKEN"
+      });
+    }
     const result = await conversationOrchestrator.handleCustomerMessage(
       db.session.id,
       {
@@ -11762,6 +12114,8 @@ app.post("/api/chat", async (req, res) => {
     );
     res.json({
       success: true,
+      filtered: false,
+      pipeline,
       data: result,
       aiSource: geminiService.lastCallSource,
       aiModel: geminiService.lastModelUsed || geminiService.getModelName()
@@ -13142,8 +13496,17 @@ app.post("/api/qa-picker/enqueue", (req, res) => {
   if (comments.length === 0) {
     return res.status(400).json({ success: false, error: "comments array or text is required" });
   }
-  const result = smartQaPickerService.enqueueComments(comments);
-  res.json({ success: true, result, status: smartQaPickerService.getStatus() });
+  const pipelineResults = comments.map((c) => commentPipelineService.ingestComment({
+    platform: c.platform || "TikTok",
+    viewerId: c.handle || c.author || "viewer",
+    viewerName: c.author || c.handle || "Viewer",
+    text: c.text || "",
+    sessionId: db.session.id,
+    source: "qa-picker"
+  }));
+  const passed = comments.filter((_, i) => pipelineResults[i].verdict === "ACCEPTED");
+  const result = smartQaPickerService.enqueueComments(passed);
+  res.json({ success: true, result, pipeline: pipelineResults, status: smartQaPickerService.getStatus() });
 });
 app.post("/api/qa-picker/pick", async (req, res) => {
   try {
@@ -13171,6 +13534,30 @@ app.post("/api/qa-picker/simulate-quota-limit", (req, res) => {
   const exhausted = Boolean(req.body?.exhausted);
   smartQaPickerService.setSimulatedQuotaExhausted(exhausted);
   res.json({ success: true, exhausted, status: smartQaPickerService.getStatus() });
+});
+app.get("/api/comments/pipeline-log", (req, res) => {
+  const limit = parseInt(String(req.query.limit || "50"), 10) || 50;
+  res.json({
+    success: true,
+    stats: commentPipelineService.getStats(),
+    log: commentPipelineService.getLog(limit),
+    note: "Adapter TikTok/Shopee masih mock; komentar asli menunggu izin API platform."
+  });
+});
+app.post("/api/comments/ingest", (req, res) => {
+  const { platform, viewerName, viewerId, text } = req.body || {};
+  if (!text) {
+    return res.status(400).json({ success: false, error: "text is required" });
+  }
+  const pipeline = commentPipelineService.ingestComment({
+    platform: platform || "TikTok",
+    viewerId: viewerId || viewerName || "dashboard-tester",
+    viewerName: viewerName || "Tester",
+    text,
+    sessionId: db.session.id,
+    source: "dashboard-test"
+  });
+  res.json({ success: true, pipeline, stats: commentPipelineService.getStats() });
 });
 app.get("/api/system/health", async (req, res) => {
   const supabaseConn = await supabaseManager.checkConnectivity();

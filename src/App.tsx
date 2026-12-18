@@ -11,7 +11,7 @@ import { KnowledgePage } from './pages/KnowledgePage';
 import { PlatformPage } from './pages/PlatformPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { SystemPage } from './pages/SystemPage';
-import { BroadcastStagePage } from './pages/BroadcastStagePage';
+import { DemoStagePage } from './pages/DemoStagePage';
 import { BroadcastSession, ProductItem, LiveChatMessage } from './types';
 import { apiFetch, getAdminToken, setAdminToken, clearAdminToken, AUTH_REQUIRED_EVENT } from './utils/api';
 
@@ -510,16 +510,7 @@ export const App: React.FC = () => {
               />
               <Route
                 path="/stage"
-                element={
-                  <BroadcastStagePage
-                    session={session}
-                    products={products}
-                    currentProduct={selectedProduct}
-                    onSelectProduct={setSelectedProduct}
-                    onStartLive={handleStartLive}
-                    onStopLive={handleStopLive}
-                  />
-                }
+                element={<DemoStagePage />}
               />
               <Route
                 path="/live-control"

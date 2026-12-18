@@ -47,3 +47,50 @@ npm run build
   default 600/menit).
 - Live AI ke TikTok/Shopee tetap menunggu izin tertulis platform; mode sesi
   bergantian satu platform, bukan simulcast bersamaan.
+
+## Pipeline Komentar (P1)
+
+Semua komentar masuk lewat satu pintu `CommentPipelineService.ingestComment`:
+webhook platform, `/api/chat`, qa-picker enqueue, dan form tes dashboard.
+
+- **Lapis 1 (rule, 0-token):** link/URL, nomor WA/telepon, ajakan transaksi
+  luar platform, kata kasar (perluas via env `COMMENT_PROFANITY_EXTRA`),
+  emoji-only, sapaan kosong, dedup viewer+teks 10 detik, flooding per viewer.
+- **Lapis 2 (intent rule-based):** `TRYON_VISUAL_REQUEST` (+ nomor etalase),
+  `GENERAL_QA`, `NOISE`. Belum memanggil LLM eksternal.
+- **FAQ cache 0-token:** harga/stok/ukuran/warna dijawab dari katalog;
+  produk tak dikenal masuk antre host, tidak dikarang.
+
+**Cara live test:** login dashboard → halaman Live Chat → panel
+"Pipeline Komentar (Filter 2 Lapis)" → pilih platform, isi nama + komentar
+tes (mis. `kak coba etalase 2`, `harga etalase 1 berapa`, atau spam link)
+→ Kirim Tes. Log + statistik tampil di panel yang sama
+(`GET /api/comments/pipeline-log`, wajib auth admin).
+
+Catatan jujur: adapter TikTok/Shopee masih **mock** dan izin API platform
+belum ada, jadi komentar asli dari TikTok/Shopee belum mengalir. Pipeline
+sudah siap menerima begitu izin API turun; yang teruji sekarang adalah
+webhook mock, chat manual, dan form tes dashboard.
+
+## Panggung Model Demo + Avatar (arah Ferry, P1)
+
+Halaman **Live Stage** (`/stage`) sekarang memakai model demo
+`ai-live-commerce-demo`, menimpa BroadcastStage lama sebagai tampilan utama:
+panggung vertikal 9:16, host Nara, grid etalase + pin produk aktif,
+komentar penonton mengalir, keranjang kuning (simulasi; checkout asli
+native platform), panel operator komentar tes, panel sistem pipeline.
+Katalog dari `/api/products` repo; bila kosong tampil 8 etalase contoh demo
+berlabel contoh.
+
+Dua mode host:
+- **Avatar 3D Bergerak (default):** render real-time ringan, proporsi
+  manusia, wajah berfitur (mata/alas/bibir/hidung), rambut, outfit mengikuti
+  etalase, gerakan idle napas/kedip, sapa, spin+glitter try-on, tunjuk
+  keranjang, angguk/geleng, mulut+gestur bicara — digerakkan hasil pipeline
+  komentar. Jujur: real-time browser tidak photorealistic penuh.
+- **Foto Realistis:** foto host Nara pre-render (data URI `src/assets-nara-host.ts`);
+  try-on photorealistic per etalase butuh pre-render foto per produk.
+
+Komentar tes dari panel operator menggerakkan avatar: try-on etalase →
+spin+glitter+ganti outfit+pin; tanya harga → tunjuk keranjang + jawaban FAQ;
+spam → avatar mengabaikan, tercatat ditolak di panel sistem/log.

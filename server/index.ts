@@ -23,6 +23,7 @@ import {
 import { inventoryService } from './services/InventoryService';
 import { promotionService } from './services/PromotionService';
 import { commerceDataService } from './services/CommerceDataService';
+import { commentPipelineService } from './services/CommentPipelineService';
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -58,6 +59,29 @@ app.post('/api/chat', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'message is required' });
     }
 
+    // P1: /api/chat TIDAK bypass filter lagi — semua lewat pipeline komentar.
+    const pipeline = commentPipelineService.ingestComment({
+      platform: platform || 'TikTok',
+      viewerId: customerId || handle || author || 'viewer',
+      viewerName: author || handle || 'Viewer',
+      text: message,
+      sessionId: db.session.id,
+      source: 'chat'
+    });
+    if (pipeline.verdict === 'REJECTED') {
+      return res.json({ success: true, filtered: true, pipeline, data: null });
+    }
+    if (pipeline.status === 'FAQ_ANSWERED') {
+      // Jawaban FAQ cache 0-token dari katalog, tanpa LLM.
+      return res.json({
+        success: true,
+        filtered: false,
+        pipeline,
+        data: { reply: pipeline.answer, source: 'FAQ_CACHE' },
+        aiSource: 'FAQ_CACHE_0_TOKEN'
+      });
+    }
+
     const result = await conversationOrchestrator.handleCustomerMessage(
       db.session.id,
       {
@@ -73,6 +97,8 @@ app.post('/api/chat', async (req: Request, res: Response) => {
 
     res.json({
       success: true,
+      filtered: false,
+      pipeline,
       data: result,
       aiSource: geminiService.lastCallSource,
       aiModel: geminiService.lastModelUsed || geminiService.getModelName()
@@ -1742,8 +1768,19 @@ app.post('/api/qa-picker/enqueue', (req: Request, res: Response) => {
   if (comments.length === 0) {
     return res.status(400).json({ success: false, error: 'comments array or text is required' });
   }
-  const result = smartQaPickerService.enqueueComments(comments);
-  res.json({ success: true, result, status: smartQaPickerService.getStatus() });
+  // P1: qa-picker enqueue juga lewat pipeline (filter 2 lapis) dulu;
+  // hanya komentar lolos yang diteruskan ke antrean Smart QA Picker.
+  const pipelineResults = comments.map((c: any) => commentPipelineService.ingestComment({
+    platform: c.platform || 'TikTok',
+    viewerId: c.handle || c.author || 'viewer',
+    viewerName: c.author || c.handle || 'Viewer',
+    text: c.text || '',
+    sessionId: db.session.id,
+    source: 'qa-picker'
+  }));
+  const passed = comments.filter((_: any, i: number) => pipelineResults[i].verdict === 'ACCEPTED');
+  const result = smartQaPickerService.enqueueComments(passed);
+  res.json({ success: true, result, pipeline: pipelineResults, status: smartQaPickerService.getStatus() });
 });
 
 app.post('/api/qa-picker/pick', async (req: Request, res: Response) => {
@@ -1774,6 +1811,34 @@ app.post('/api/qa-picker/simulate-quota-limit', (req: Request, res: Response) =>
   const exhausted = Boolean(req.body?.exhausted);
   smartQaPickerService.setSimulatedQuotaExhausted(exhausted);
   res.json({ success: true, exhausted, status: smartQaPickerService.getStatus() });
+});
+
+// P1: Log + statistik pipeline komentar (wajib auth admin via middleware global)
+app.get('/api/comments/pipeline-log', (req: Request, res: Response) => {
+  const limit = parseInt(String(req.query.limit || '50'), 10) || 50;
+  res.json({
+    success: true,
+    stats: commentPipelineService.getStats(),
+    log: commentPipelineService.getLog(limit),
+    note: 'Adapter TikTok/Shopee masih mock; komentar asli menunggu izin API platform.'
+  });
+});
+
+// P1: Kirim komentar tes dari dashboard (tetap lewat pipeline yang sama)
+app.post('/api/comments/ingest', (req: Request, res: Response) => {
+  const { platform, viewerName, viewerId, text } = req.body || {};
+  if (!text) {
+    return res.status(400).json({ success: false, error: 'text is required' });
+  }
+  const pipeline = commentPipelineService.ingestComment({
+    platform: platform || 'TikTok',
+    viewerId: viewerId || viewerName || 'dashboard-tester',
+    viewerName: viewerName || 'Tester',
+    text,
+    sessionId: db.session.id,
+    source: 'dashboard-test'
+  });
+  res.json({ success: true, pipeline, stats: commentPipelineService.getStats() });
 });
 
 // Comprehensive System Health & Actionable Diagnostics (Never leaks secrets)
