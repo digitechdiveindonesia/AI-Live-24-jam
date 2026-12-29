@@ -7,7 +7,6 @@ import {
   SkipForward,
   Send,
   Radio,
-  Sparkles,
   Smartphone,
   Monitor,
   ShieldCheck,
@@ -19,12 +18,26 @@ import {
   KeyRound,
   Camera,
   Cpu,
-  Package
+  Package,
+  Box,
+  RotateCcw,
+  Shirt
 } from 'lucide-react';
 import { BroadcastSession, ProductItem } from '../types';
 import { liveSpeechPlayer } from '../utils/liveSpeech';
-import { saveLocalVideoBlob, loadLocalVideoBlobUrl, clearLocalVideoBlobs } from '../utils/localVideoStore';
+import {
+  saveLocalVideoBlob,
+  loadLocalVideoBlobUrl,
+  deleteLocalVideoBlob,
+  clearLocalVideoBlobs
+} from '../utils/localVideoStore';
 import { apiFetch } from '../utils/api';
+import {
+  Avatar3DStage,
+  CameraPreset,
+  AvatarOutfitVisibility,
+  Avatar3DDiagnostics
+} from '../components/Avatar3DStage';
 
 interface BroadcastStagePageProps {
   session: BroadcastSession;
@@ -44,6 +57,11 @@ interface StageQuestion {
   aiSource?: string;
   replyMode?: string;
 }
+
+const STAGE_MODE_STORAGE_KEY = 'sarai_stage_mode_v1';
+const AVATAR_GLB_STORAGE_KEY = 'sarai_avatar_glb_url_v1';
+const AVATAR_GLB_BLOB_SLOT = 'avatar:glb';
+const DEFAULT_AVATAR_GLB = '/models/sari_host_avatar.glb';
 
 const PRODUCT_VIDEOS_STORAGE_KEY = 'sarai_product_videos_v1';
 const CLOUD_ENGINE_STORAGE_KEY = 'sarai_cloud_video_engine_v1';
@@ -85,6 +103,37 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   onStartLive,
   onStopLive
 }) => {
+  const [stageMode, setStageMode] = useState<'avatar3d' | 'mp4'>(() => {
+    try {
+      const saved = localStorage.getItem(STAGE_MODE_STORAGE_KEY);
+      if (saved === 'mp4' || saved === 'avatar3d') return saved;
+    } catch {
+      // ignore
+    }
+    return 'avatar3d';
+  });
+
+  // Hot-swappable 3D Avatar GLB state (default: /models/sari_host_avatar.glb, replaceable via Cloud URL or .glb upload)
+  const [avatarGlbUrl, setAvatarGlbUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem(AVATAR_GLB_STORAGE_KEY) || DEFAULT_AVATAR_GLB;
+    } catch {
+      return DEFAULT_AVATAR_GLB;
+    }
+  });
+  const [avatarGlbLabel, setAvatarGlbLabel] = useState<string>('sari_host_avatar.glb (Default)');
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('half');
+  const [outfitVisibility, setOutfitVisibility] = useState<AvatarOutfitVisibility>({
+    outfit_top: true,
+    outfit_bottom: true,
+    shoes: true,
+    hair: true
+  });
+  const [topTintHex, setTopTintHex] = useState<string | null>(null);
+  const [testExpression, setTestExpression] = useState<'neutral' | 'smile' | 'blink' | 'talk'>('neutral');
+  const [avatarDiag, setAvatarDiag] = useState<Avatar3DDiagnostics | null>(null);
+  const [showAvatarPanel, setShowAvatarPanel] = useState(false);
+
   const [aspect, setAspect] = useState<'9:16' | '16:9'>('9:16');
   const [isMuted, setIsMuted] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -93,11 +142,11 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const [isGeneratingVideo, setIsGeneratingVideo] = useState(false);
   const [voiceEngine, setVoiceEngine] = useState<string>('READY');
   const [lastAiSource, setLastAiSource] = useState<string>('READY');
-  const [currentStep, setCurrentStep] = useState<string>('PRODUCT LOOP');
+  const [currentStep, setCurrentStep] = useState<string>('3D AVATAR LIVE');
   const [videoNeedsTap, setVideoNeedsTap] = useState(false);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [subtitle, setSubtitle] = useState<string>(
-    'Pilih produk di bawah → MP4 otomatis berganti sesuai produk. Saat ada pertanyaan masuk, MP4 langsung pause di Last Scene, capture frame terakhir & render balasan 100% Full Cloud (HuggingFace ZeroGPU Free / Audio Gemini Live), lalu lanjut tepat dari detik terakhir!'
+    'Halo kak! Selamat datang di live kita hari ini. Avatar 3D ini sudah aktif 24 jam Rp0 dengan lip-sync suara AI langsung di browser — dan file .glb bisa diganti kapan saja dalam 1 klik!'
   );
   const [activeQuestion, setActiveQuestion] = useState<StageQuestion | null>(null);
   const [viewerInput, setViewerInput] = useState('');
@@ -124,10 +173,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     }
   });
 
-
-
   const [cloudStatus, setCloudStatus] = useState<{ hfTokenConfigured?: boolean; customWebhookConfigured?: boolean } | null>(null);
-
 
   // Last-Scene Capture + Generated Reply Video overlay state
   const [capturedLastFrame, setCapturedLastFrame] = useState<string | null>(null);
@@ -145,6 +191,7 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const autoLoopRef = useRef(false);
   const answeringRef = useRef(false);
   const mutedRef = useRef(isMuted);
+  const stageModeRef = useRef(stageMode);
   const loopVideoRef = useRef<HTMLVideoElement | null>(null);
   const replyVideoRef = useRef<HTMLVideoElement | null>(null);
   const savedLoopTimeRef = useRef<number>(0);
@@ -155,6 +202,34 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   useEffect(() => {
     mutedRef.current = isMuted;
   }, [isMuted]);
+
+  useEffect(() => {
+    stageModeRef.current = stageMode;
+    try {
+      localStorage.setItem(STAGE_MODE_STORAGE_KEY, stageMode);
+    } catch {
+      // ignore
+    }
+  }, [stageMode]);
+
+  // Hydrate custom uploaded .GLB from IndexedDB (if user uploaded one locally and no Cloud GLB URL overrides it)
+  useEffect(() => {
+    const savedCloudUrl = (() => {
+      try { return localStorage.getItem(AVATAR_GLB_STORAGE_KEY) || ''; } catch { return ''; }
+    })();
+    if (savedCloudUrl && savedCloudUrl !== DEFAULT_AVATAR_GLB) {
+      setAvatarGlbLabel('Cloud GLB URL');
+      return;
+    }
+    loadLocalVideoBlobUrl(AVATAR_GLB_BLOB_SLOT)
+      .then((blobUrl) => {
+        if (blobUrl) {
+          setAvatarGlbUrl(blobUrl);
+          setAvatarGlbLabel('Custom .GLB (IndexedDB)');
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Hydrate per-SKU local MP4 blobs from IndexedDB on mount
   useEffect(() => {
@@ -332,8 +407,51 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     }
   };
 
+  const handleUploadGlbFile = async (file?: File | null) => {
+    if (!file) return;
+    const blobUrl = URL.createObjectURL(file);
+    try {
+      localStorage.removeItem(AVATAR_GLB_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    await saveLocalVideoBlob(AVATAR_GLB_BLOB_SLOT, file);
+    setAvatarGlbUrl(blobUrl);
+    setAvatarGlbLabel(file.name);
+    setStageMode('avatar3d');
+    setQaBanner(`Model 3D baru "${file.name}" aktif langsung di stage & tersimpan di browser! Tidak suka? Upload lagi atau klik Reset Default kapan saja.`);
+  };
 
+  const handleSaveGlbUrl = async (rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+      await handleResetGlb();
+      return;
+    }
+    await deleteLocalVideoBlob(AVATAR_GLB_BLOB_SLOT);
+    try {
+      localStorage.setItem(AVATAR_GLB_STORAGE_KEY, trimmed);
+    } catch {
+      // ignore
+    }
+    setAvatarGlbUrl(trimmed);
+    setAvatarGlbLabel('Cloud GLB URL');
+    setStageMode('avatar3d');
+  };
 
+  const handleResetGlb = async () => {
+    await deleteLocalVideoBlob(AVATAR_GLB_BLOB_SLOT);
+    try {
+      localStorage.removeItem(AVATAR_GLB_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setAvatarGlbUrl(DEFAULT_AVATAR_GLB);
+    setAvatarGlbLabel('sari_host_avatar.glb (Default)');
+    setTopTintHex(null);
+    setOutfitVisibility({ outfit_top: true, outfit_bottom: true, shoes: true, hair: true });
+    setQaBanner('Avatar 3D dikembalikan ke model default (/models/sari_host_avatar.glb).');
+  };
 
   const speakText = async (text: string) => {
     const engine = await liveSpeechPlayer.speak(text, {
@@ -365,10 +483,6 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
   const executeLastSceneReplyFlow = async (winner: { author: string; text: string; category: string }, reply: string, mergedCount: number, aiSource?: string) => {
     answeringRef.current = true;
     setIsAnswering(true);
-
-    // 1. STOP/PAUSE Product MP4 Loop tepat di scene terakhir & capture Last Frame
-    const lastFrame = pauseLoopAtLastScene();
-    setCurrentStep(`LAST SCENE PAUSED (${savedLoopTimeRef.current.toFixed(1)}s)`);
     setSubtitle(reply);
 
     const entry: StageQuestion = {
@@ -381,6 +495,20 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
     };
     setActiveQuestion(entry);
     setHistory(prev => [entry, ...prev].slice(0, 8));
+
+    // Mode Avatar 3D: langsung lip-sync 60fps real-time di browser (Rp0, 0 detik tunggu GPU!)
+    if (stageModeRef.current === 'avatar3d') {
+      setCurrentStep('3D AVATAR LIP-SYNC LIVE');
+      await speakText(reply);
+      setCurrentStep(`3D LIVE • ${currentProduct.sku}`);
+      answeringRef.current = false;
+      setIsAnswering(false);
+      return;
+    }
+
+    // Mode MP4: 1. STOP/PAUSE Product MP4 Loop tepat di scene terakhir & capture Last Frame
+    const lastFrame = pauseLoopAtLastScene();
+    setCurrentStep(`LAST SCENE PAUSED (${savedLoopTimeRef.current.toFixed(1)}s)`);
 
     // 2. Render video lip-sync otomatis dari Last Scene di 100% Full-Cloud GPU (HuggingFace ZeroGPU Free / Cloud HTTPS API)
     let usedGeneratedVideo = false;
@@ -663,25 +791,79 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
         <div>
           <h2 className="text-base sm:text-lg font-bold text-slate-100 flex items-center gap-2">
             <Radio className="w-5 h-5 text-red-500 animate-pulse" />
-            <span>Live Stage — Per-Product MP4 + Last-Scene Auto Reply</span>
+            <span>
+              {stageMode === 'avatar3d'
+                ? 'Live Stage — Avatar 3D Real-Time Lip-Sync (Rp0 24 Jam)'
+                : 'Live Stage — Per-Product MP4 + Last-Scene Auto Reply'}
+            </span>
           </h2>
           <p className="text-xs text-slate-400">
-            100% Full Cloud: Ganti produk → MP4 otomatis ikut berganti. Ada pertanyaan → MP4 pause & capture Last Scene → render di Cloud ZeroGPU Free / Audio Gemini Live → lanjut tepat dari detik terakhir!
+            {stageMode === 'avatar3d'
+              ? '100% Full Cloud WebGL: Avatar 3D hidup otomatis (napas, kedip, senyum, lip-sync suara Gemini Live) & file .glb bisa diganti 1 klik kapan saja!'
+              : '100% Full Cloud: Ganti produk → MP4 otomatis ikut berganti. Ada pertanyaan → MP4 pause & capture Last Scene → render di Cloud ZeroGPU Free / Audio Gemini Live → lanjut tepat dari detik terakhir!'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => setShowVideoPanel(!showVideoPanel)}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
-              showVideoPanel
-                ? 'bg-cyan-500 text-slate-950 border-cyan-400'
-                : 'bg-slate-900 text-cyan-300 border-slate-700 hover:bg-slate-800'
-            }`}
-          >
-            <Film className="w-3.5 h-3.5" />
-            <span>MP4 per Produk & Cloud GPU</span>
-          </button>
+          {/* Primary Stage Mode Toggle: Avatar 3D WebGL vs Video MP4 */}
+          <div className="flex bg-slate-900 border border-slate-700 rounded-lg p-0.5 text-xs">
+            <button
+              onClick={() => {
+                setStageMode('avatar3d');
+                setShowVideoPanel(false);
+                setCurrentStep(`3D LIVE • ${currentProduct.sku}`);
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors ${
+                stageMode === 'avatar3d'
+                  ? 'bg-emerald-500 text-slate-950 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Box className="w-3.5 h-3.5" />
+              <span>Avatar 3D</span>
+            </button>
+            <button
+              onClick={() => {
+                setStageMode('mp4');
+                setShowAvatarPanel(false);
+                setCurrentStep(`${currentProduct.sku} MP4 LOOP`);
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition-colors ${
+                stageMode === 'mp4'
+                  ? 'bg-cyan-500 text-slate-950 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Film className="w-3.5 h-3.5" />
+              <span>Video MP4</span>
+            </button>
+          </div>
+
+          {stageMode === 'avatar3d' ? (
+            <button
+              onClick={() => setShowAvatarPanel(!showAvatarPanel)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                showAvatarPanel
+                  ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                  : 'bg-slate-900 text-cyan-300 border-slate-700 hover:bg-slate-800'
+              }`}
+            >
+              <Shirt className="w-3.5 h-3.5" />
+              <span>Ganti .GLB & Outfit</span>
+            </button>
+          ) : (
+            <button
+              onClick={() => setShowVideoPanel(!showVideoPanel)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                showVideoPanel
+                  ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                  : 'bg-slate-900 text-cyan-300 border-slate-700 hover:bg-slate-800'
+              }`}
+            >
+              <Film className="w-3.5 h-3.5" />
+              <span>MP4 per Produk & Cloud GPU</span>
+            </button>
+          )}
 
           <button
             onClick={() => setShowKeyPanel(!showKeyPanel)}
@@ -733,6 +915,169 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Collapsible Avatar 3D (.GLB) Hot-Swap, Camera & Outfit Panel */}
+      {showAvatarPanel && stageMode === 'avatar3d' && (
+        <div className="bg-[#111827] border border-emerald-500/30 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-bold text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
+                <Box className="w-4 h-4" />
+                <span>Avatar 3D (.GLB) — Ganti Model 1 Klik, Kamera & Outfit</span>
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Bisa langsung ganti file <code>.glb</code> baru dari perangkat (tersimpan otomatis di browser) atau tempel link Cloud <code>https://.../*.glb</code> tanpa ubah kode sama sekali. Drag di layar avatar untuk memutar, double-click untuk reset posisi.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {avatarDiag?.loaded && (
+                <span className="text-[10px] font-mono px-2 py-1 rounded bg-slate-900 border border-slate-700 text-cyan-300">
+                  {avatarDiag.boneCount} bones • {avatarDiag.blendshapeNames.length} morphs • {avatarDiag.triangleCount.toLocaleString('id-ID')} tris • {avatarDiag.heightMeters}m
+                </span>
+              )}
+              <button
+                onClick={handleResetGlb}
+                className="flex items-center gap-1 text-[11px] px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset Default</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
+            {/* 1. Hot-swap GLB file or Cloud URL */}
+            <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-slate-200">File 3D Aktif</span>
+                <span className="font-mono text-emerald-300 truncate max-w-[170px]">{avatarGlbLabel}</span>
+              </div>
+              <input
+                type="text"
+                value={avatarGlbUrl.startsWith('blob:') || avatarGlbUrl === DEFAULT_AVATAR_GLB ? '' : avatarGlbUrl}
+                onChange={(e) => handleSaveGlbUrl(e.target.value)}
+                placeholder="https://.../avatar-baru.glb (opsional Cloud URL)"
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 font-mono"
+              />
+              <label className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                <span>Upload / Ganti File .GLB Baru</span>
+                <input
+                  type="file"
+                  accept=".glb,.gltf,model/gltf-binary"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleUploadGlbFile(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+
+            {/* 2. Camera Framing & Expression Test */}
+            <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-semibold text-slate-200">Framing Kamera</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    ['half', 'Half-Body'],
+                    ['closeup', 'Close-Up'],
+                    ['full', 'Full Body']
+                  ] as [CameraPreset, string][]).map(([key, label]) => (
+                    <button
+                      key={key}
+                      onClick={() => setCameraPreset(key)}
+                      className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border ${
+                        cameraPreset === key
+                          ? 'bg-cyan-500 text-slate-950 border-cyan-400'
+                          : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-semibold text-slate-200">Tes Blendshape Wajah</span>
+                <div className="grid grid-cols-4 gap-1">
+                  {([
+                    ['neutral', 'Normal'],
+                    ['smile', 'Senyum'],
+                    ['blink', 'Kedip'],
+                    ['talk', 'Bicara']
+                  ] as ['neutral' | 'smile' | 'blink' | 'talk', string][]).map(([key, label]) => (
+                    <button
+                      key={key}
+                      onClick={() => setTestExpression(key)}
+                      className={`py-1 px-1.5 rounded-lg text-[10px] font-semibold border ${
+                        testExpression === key
+                          ? 'bg-amber-500 text-slate-950 border-amber-400'
+                          : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Separate Mesh Outfit Controls & Top Blouse Color */}
+            <div className="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2.5">
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-semibold text-slate-200">Mesh Terpisah (Toggle)</span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {([
+                    ['outfit_top', 'outfit_top'],
+                    ['outfit_bottom', 'outfit_bottom'],
+                    ['shoes', 'shoes'],
+                    ['hair', 'hair']
+                  ] as [keyof AvatarOutfitVisibility, string][]).map(([key, label]) => (
+                    <button
+                      key={key}
+                      onClick={() => setOutfitVisibility(prev => ({ ...prev, [key]: !prev[key] }))}
+                      className={`py-1 px-2 rounded-lg text-[10px] font-mono border ${
+                        outfitVisibility[key]
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                          : 'bg-slate-950 text-slate-500 border-slate-800 line-through'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <span className="text-[11px] font-semibold text-slate-200">Tint Warna Blouse (`outfit_top`)</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: 'Merah Asli', hex: null, swatch: '#9b0f20' },
+                    { label: 'Navy', hex: '#28457a', swatch: '#28457a' },
+                    { label: 'Emerald', hex: '#1d6f5a', swatch: '#1d6f5a' },
+                    { label: 'Gold', hex: '#c89b3c', swatch: '#c89b3c' },
+                    { label: 'Hitam', hex: '#383840', swatch: '#26262c' }
+                  ].map((c) => (
+                    <button
+                      key={c.label}
+                      onClick={() => setTopTintHex(c.hex)}
+                      title={c.label}
+                      className={`flex items-center gap-1 px-2 py-1 rounded-md text-[10px] border ${
+                        topTintHex === c.hex
+                          ? 'border-cyan-400 bg-cyan-500/20 text-white font-semibold'
+                          : 'border-slate-700 bg-slate-950 text-slate-300'
+                      }`}
+                    >
+                      <span className="w-2.5 h-2.5 rounded-full border border-white/30" style={{ backgroundColor: c.swatch }} />
+                      <span>{c.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Collapsible Gemini Key Panel */}
       {showKeyPanel && (
@@ -904,8 +1249,13 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
               key={prod.sku}
               onClick={() => {
                 onSelectProduct(prod);
-                setCurrentStep(`${prod.sku} MP4 ACTIVE`);
-                setQaBanner(`Pindah ke ${prod.title} (${prod.sku}) → otomatis memilih MP4 ${hasCustom ? 'khusus produk ini' : 'default'}.`);
+                if (stageMode === 'avatar3d') {
+                  setCurrentStep(`3D LIVE • ${prod.sku}`);
+                  setQaBanner(`Produk aktif diganti ke ${prod.title} (${prod.sku}) — konteks Gemini Live & keranjang kuning otomatis ter-update.`);
+                } else {
+                  setCurrentStep(`${prod.sku} MP4 ACTIVE`);
+                  setQaBanner(`Pindah ke ${prod.title} (${prod.sku}) → otomatis memilih MP4 ${hasCustom ? 'khusus produk ini' : 'default'}.`);
+                }
               }}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all flex items-center gap-1.5 ${
                 active
@@ -947,11 +1297,13 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
 
       {/* Main Grid: Stage + Live Controls */}
       <div className="grid grid-cols-12 gap-6 items-start">
-        {/* LEFT: Per-Product MP4 Loop + Last-Scene Pause + Generated Reply Video Overlay */}
+        {/* LEFT: Avatar 3D WebGL (Default Rp0 24h) OR Per-Product MP4 Loop */}
         <div className="col-span-12 lg:col-span-5 flex justify-center">
           <div
-            onClick={forcePlayLoop}
-            className={`relative w-full overflow-hidden rounded-2xl border-2 bg-slate-950 shadow-2xl transition-all cursor-pointer ${
+            onClick={stageMode === 'mp4' ? forcePlayLoop : undefined}
+            className={`relative w-full overflow-hidden rounded-2xl border-2 bg-slate-950 shadow-2xl transition-all ${
+              stageMode === 'mp4' ? 'cursor-pointer' : ''
+            } ${
               isLoopPausedForQa
                 ? 'border-amber-400 shadow-amber-500/20'
                 : isSpeaking
@@ -959,60 +1311,75 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                   : 'border-[#1E293B]'
             } ${aspect === '9:16' ? 'max-w-[380px] aspect-[9/16]' : 'aspect-video'}`}
           >
-            {/* Primary Per-Product Looping MP4 */}
-            <video
-              ref={loopVideoRef}
-              src={activeProductVideoUrl}
-              crossOrigin={supportsAnonymousCors(activeProductVideoUrl) ? 'anonymous' : undefined}
-              autoPlay
-              loop
-              muted
-              playsInline
-              preload="auto"
-              onCanPlay={(e) => {
-                if (isLoopPausedForQa) return;
-                const el = e.currentTarget;
-                el.muted = true;
-                el.play().then(() => setVideoNeedsTap(false)).catch(() => setVideoNeedsTap(true));
-              }}
-              onError={() =>
-                setVideoError(`Gagal memutar video untuk ${currentProduct.sku}. Pastikan link adalah file .mp4 langsung (Cloudinary / Supabase Storage) atau pilih file dari HP/PC.`)
-              }
-              className="absolute inset-0 w-full h-full object-cover"
-            />
-
-            {/* Generated Last-Scene Lip-Sync Reply MP4 Overlay (when GPU worker returns a rendered MP4) */}
-            {generatedReplyVideoUrl && (
-              <video
-                ref={replyVideoRef}
-                src={generatedReplyVideoUrl}
-                playsInline
-                className="absolute inset-0 z-10 w-full h-full object-cover"
+            {stageMode === 'avatar3d' ? (
+              <Avatar3DStage
+                glbUrl={avatarGlbUrl}
+                isSpeaking={isSpeaking}
+                isAnswering={isAnswering}
+                cameraPreset={cameraPreset}
+                outfitVisibility={outfitVisibility}
+                topTintHex={topTintHex}
+                testExpression={testExpression}
+                onDiagnostics={setAvatarDiag}
               />
-            )}
-
-            {/* Tap-to-Play Overlay if Mobile Browser Blocked Autoplay */}
-            {videoNeedsTap && !isLoopPausedForQa && (
-              <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/45 backdrop-blur-[2px]">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    forcePlayLoop();
+            ) : (
+              <>
+                {/* Primary Per-Product Looping MP4 */}
+                <video
+                  ref={loopVideoRef}
+                  src={activeProductVideoUrl}
+                  crossOrigin={supportsAnonymousCors(activeProductVideoUrl) ? 'anonymous' : undefined}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  preload="auto"
+                  onCanPlay={(e) => {
+                    if (isLoopPausedForQa) return;
+                    const el = e.currentTarget;
+                    el.muted = true;
+                    el.play().then(() => setVideoNeedsTap(false)).catch(() => setVideoNeedsTap(true));
                   }}
-                  className="flex items-center gap-2 px-5 py-3 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm shadow-xl"
-                >
-                  <Play className="w-5 h-5 fill-current" />
-                  <span>Tap untuk Play Video</span>
-                </button>
-              </div>
+                  onError={() =>
+                    setVideoError(`Gagal memutar video untuk ${currentProduct.sku}. Pastikan link adalah file .mp4 langsung (Cloudinary / Supabase Storage) atau pilih file dari HP/PC.`)
+                  }
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+
+                {/* Generated Last-Scene Lip-Sync Reply MP4 Overlay (when GPU worker returns a rendered MP4) */}
+                {generatedReplyVideoUrl && (
+                  <video
+                    ref={replyVideoRef}
+                    src={generatedReplyVideoUrl}
+                    playsInline
+                    className="absolute inset-0 z-10 w-full h-full object-cover"
+                  />
+                )}
+
+                {/* Tap-to-Play Overlay if Mobile Browser Blocked Autoplay */}
+                {videoNeedsTap && !isLoopPausedForQa && (
+                  <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/45 backdrop-blur-[2px]">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        forcePlayLoop();
+                      }}
+                      className="flex items-center gap-2 px-5 py-3 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm shadow-xl"
+                    >
+                      <Play className="w-5 h-5 fill-current" />
+                      <span>Tap untuk Play Video</span>
+                    </button>
+                  </div>
+                )}
+              </>
             )}
 
-            {/* Gradient Overlay */}
-            <div className="absolute inset-0 z-10 bg-gradient-to-t from-black/90 via-black/20 to-black/50 pointer-events-none" />
+            {/* Gradient Overlay (pointer-events-none so 3D drag orbit works smoothly) */}
+            <div className="absolute inset-0 z-10 bg-gradient-to-t from-black/85 via-transparent to-black/45 pointer-events-none" />
 
             {/* Top Badges */}
-            <div className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2">
+            <div className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 pointer-events-none">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="px-2.5 py-1 rounded-full bg-red-600 text-white text-[11px] font-bold flex items-center gap-1.5 shadow">
                   <span className="w-2 h-2 rounded-full bg-white animate-ping" />
@@ -1023,14 +1390,16 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                 </span>
               </div>
               <span className="px-2 py-1 rounded-full bg-black/60 backdrop-blur border border-white/10 text-[10px] font-mono text-emerald-300">
-                {hasCustomProductVideo ? `MP4:${currentProduct.sku}` : 'MP4:DEFAULT'}
+                {stageMode === 'avatar3d'
+                  ? (avatarDiag?.loaded ? `3D:${avatarDiag.blendshapeNames.length}M` : '3D:GLB')
+                  : (hasCustomProductVideo ? `MP4:${currentProduct.sku}` : 'MP4:DEFAULT')}
               </span>
             </div>
 
             {/* Last-Scene Capture / Speaking / GPU Rendering Indicator */}
             {(isLoopPausedForQa || isSpeaking || isGeneratingVideo) && (
-              <div className="absolute top-14 left-3 z-20 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-black/70 backdrop-blur border border-cyan-400/40">
-                {capturedLastFrame && isLoopPausedForQa && (
+              <div className="absolute top-14 left-3 z-20 flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-black/70 backdrop-blur border border-cyan-400/40 pointer-events-none">
+                {capturedLastFrame && isLoopPausedForQa && stageMode === 'mp4' && (
                   <img
                     src={capturedLastFrame}
                     alt="Last Scene"
@@ -1043,9 +1412,9 @@ export const BroadcastStagePage: React.FC<BroadcastStagePageProps> = ({
                     <span>
                       {isGeneratingVideo
                         ? 'RENDERING LAST-SCENE VIDEO...'
-                        : isLoopPausedForQa
+                        : isLoopPausedForQa && stageMode === 'mp4'
                           ? `PAUSED @ ${pausedTimestamp.toFixed(1)}s (LAST SCENE)`
-                          : `SPEAKING (${voiceEngine})`}
+                          : `LIP-SYNC (${voiceEngine})`}
                     </span>
                   </div>
                 </div>
