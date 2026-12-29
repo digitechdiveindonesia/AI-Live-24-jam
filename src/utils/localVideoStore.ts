@@ -57,6 +57,21 @@ export async function loadLocalVideoBlobUrl(slot: string): Promise<string | null
   }
 }
 
+export async function deleteLocalVideoBlob(slot: string): Promise<void> {
+  try {
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(slot);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore
+  }
+}
+
 export async function clearLocalVideoBlobs(): Promise<void> {
   try {
     const db = await openDb();
